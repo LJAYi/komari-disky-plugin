@@ -181,7 +181,7 @@
         resources: "资源", relationships: "关系", stale: "已过期"
       };
       const goodStatuses = new Set(["running", "active", "ready", "available", "healthy", "online", "complete", "completed", "allocated"]);
-      const warningStatuses = new Set(["paused", "pending", "preparing", "starting", "new", "unknown"]);
+      const warningStatuses = new Set(["paused", "pending", "preparing", "starting", "new", "unknown", "mixed", "degraded", "scaled_down", "updating"]);
 
       document.querySelector("#search").addEventListener("input", renderSummaries);
       document.querySelector("#provider").addEventListener("change", renderSummaries);
@@ -374,6 +374,9 @@
         } else if (state.providerView === "docker" && !dockerSnapshots.length && state.overview) {
           overview.className = "overview";
           overview.replaceChildren(...Object.entries(overviewLabels).map(([key, label]) => metricCard(state.overview[key] || 0, label)));
+        } else if (state.providerView !== "docker" && fullSnapshots.length) {
+          overview.className = "overview provider-overview";
+          overview.replaceChildren(...providerOverview(state.providerView, fullSnapshots));
         } else {
           overview.replaceChildren();
         }
@@ -392,44 +395,80 @@
         document.querySelector("#visible-count").textContent = `${containerCount} containers`;
       }
 
+      function providerOverview(provider, snapshots) {
+        const resources = snapshots.flatMap((snapshot) => snapshot.resources || []);
+        const count = (type) => resources.filter((resource) => resource.type === type).length;
+        if (provider === "proxmox") return [
+          metricCard(snapshots.length, "Sites"), metricCard(count("proxmox.node"), "Nodes"),
+          metricCard(count("proxmox.qemu") + count("proxmox.lxc"), "Guests"), metricCard(count("proxmox.storage"), "Storage"),
+          metricCard(count("proxmox.physical_disk"), "Physical disks")
+        ];
+        if (provider === "nvidia") {
+          const gpus = resources.filter((resource) => resource.type === "nvidia.gpu");
+          const busy = gpus.filter((gpu) => Number(gpu.metrics?.["utilization.percent"]) > 0).length;
+          const memory = gpus.reduce((sum, gpu) => sum + Number(gpu.metrics?.["memory.total_bytes"] || 0), 0);
+          const power = gpus.reduce((sum, gpu) => sum + Number(gpu.metrics?.["power.draw_watts"] || 0), 0);
+          return [metricCard(gpus.length, "GPUs"), metricCard(busy, "Busy"), metricCard(formatBytes(memory), "VRAM"), metricCard(formatWatts(power), "Power")];
+        }
+        if (provider === "windows_wsl") {
+          const distributions = resources.filter((resource) => resource.type === "windows.wsl");
+          return [metricCard(distributions.length, "Distributions"), metricCard(distributions.filter((item) => statusKind(item.status) === "good").length, "Running"),
+            metricCard(new Set(distributions.map((item) => item.attributes?.parent_resource_id).filter(Boolean)).size, "Windows hosts")];
+        }
+        if (provider === "slurm") {
+          const cluster = resources.find((resource) => resource.type === "slurm.cluster"); const metrics = cluster?.metrics || {};
+          return [metricCard(count("slurm.cluster"), "Clusters"), metricCard(count("slurm.partition"), "Partitions"),
+            metricCard(metrics["jobs.running"] ?? count("slurm.job"), "Running jobs"), metricCard(metrics["jobs.pending"] ?? 0, "Pending jobs"),
+            metricCard(`${metrics["gpus.allocated"] ?? 0} / ${metrics["gpus.configured"] ?? 0}`, "GPU allocation")];
+        }
+        return [metricCard(resources.length, "Resources")];
+      }
+
       function proxmoxWorkspace(snapshots) {
-        const nodes = []; const guests = []; const storage = []; const disks = []; const pools = [];
-        for (const snapshot of snapshots) for (const resource of snapshot.resources || []) {
+        const nodes = []; const guestGroups = []; const storageGroups = []; const diskGroups = []; const poolGroups = [];
+        for (const snapshot of snapshots) {
+          const site = providerInstanceLabel(snapshot.provider_instance); const guests = []; const storage = []; const disks = []; const pools = [];
+          for (const resource of snapshot.resources || []) {
           const attrs = resource.attributes || {};
           const key = `proxmox:${snapshot.source_client_uuid}:${resource.id}`;
-          if (resource.type === "proxmox.node") nodes.push(expandableResourceRow(resource, [
+          if (resource.type === "proxmox.node") nodes.push(expandableResourceRow({ ...resource, name: site }, [
             textCell(attrs.os || "Proxmox VE"), textCell(attrs.version || "—"), textCell(attrs.cpu_model || "—"),
             numberCell(attrs.cpu_sockets ?? "—"), numberCell(attrs.cpu_cores ?? "—"), statusCell(resource.status)
           ], key));
           if (resource.type === "proxmox.qemu" || resource.type === "proxmox.lxc") guests.push(expandableResourceRow(resource, [
-            textCell(resource.type === "proxmox.qemu" ? "VM" : "LXC"), textCell(attrs.node || "—"), numberCell(attrs.vmid ?? "—"),
+            textCell(resource.type === "proxmox.qemu" ? "VM" : "LXC"), numberCell(attrs.vmid ?? "—"),
             textCell(attrs.os || "—", attrs.architecture || ""), percentCell(resource.metrics?.["cpu.ratio"]),
             bytesCell(resource.metrics?.["memory.used_bytes"], attrs.max_memory_bytes), statusCell(resource.status)
           ], key));
           if (resource.type === "proxmox.storage") storage.push(expandableResourceRow(resource, [
-            textCell(attrs.node || "—"), textCell(attrs.storage_type || "—"), textCell(arrayText(attrs.content)),
+            textCell(attrs.storage_type || "—"), textCell(arrayText(attrs.content)),
             usageBarCell(resource.metrics?.["capacity.used_bytes"], resource.metrics?.["capacity.total_bytes"]),
             textCell(attrs.shared ? "Shared" : "Local"), statusCell(resource.status)
           ], key));
           if (resource.type === "proxmox.physical_disk") disks.push(expandableResourceRow(resource, [
-            textCell(attrs.node || "—"), textCell(attrs.device || "—"),
+            textCell(attrs.device || "—"),
             textCell([attrs.vendor, attrs.model].filter(Boolean).join(" ") || "—", attrs.serial || attrs.wwn || ""),
             textCell(attrs.media_type || "—"), textCell(formatBytes(resource.metrics?.["size.bytes"])), textCell(attrs.used_by || "—"),
             textCell(formatWear(attrs.wearout)), textCell(attrs.smart_health || attrs.health || "—")
           ], key));
           if (resource.type === "proxmox.zfs_pool") pools.push(expandableResourceRow(resource, [
-            textCell(attrs.node || "—"), usageBarCell(resource.metrics?.["capacity.used_bytes"], resource.metrics?.["capacity.total_bytes"]),
+            usageBarCell(resource.metrics?.["capacity.used_bytes"], resource.metrics?.["capacity.total_bytes"]),
             percentValueCell(resource.metrics?.["fragmentation.percent"]),
             textCell(Number.isFinite(Number(resource.metrics?.["dedup.ratio"])) ? `${Number(resource.metrics["dedup.ratio"]).toFixed(2)}×` : "—"),
             textCell(attrs.health || resource.status || "—")
           ], key));
+          }
+          if (guests.length) guestGroups.push({ host: site, rows: guests });
+          if (storage.length) storageGroups.push({ host: site, rows: storage });
+          if (disks.length) diskGroups.push({ host: site, rows: disks });
+          if (pools.length) poolGroups.push({ host: site, rows: pools });
         }
         const root = element("div", "pulse-workspace");
         root.append(pulseTablePanel("Proxmox Nodes", nodes.length, ["Node", "System", "Version", "CPU", "Sockets", "Cores", "State", "Details"], nodes, "proxmox-nodes"));
-        root.append(pulseTablePanel("VM & LXC", guests.length, ["Guest", "Type", "Node", "VMID", "System", "CPU", "Memory", "State", "Details"], guests, "proxmox-guests"));
-        root.append(pulseTablePanel("Storage", storage.length, ["Storage", "Node", "Type", "Content", "Capacity", "Scope", "State", "Details"], storage, "proxmox-storage"));
-        root.append(pulseTablePanel("Physical Disks & SMART", disks.length, ["Disk", "Node", "Device", "Model / Serial", "Media", "Size", "Used by", "Wear", "SMART", "Details"], disks, "proxmox-disks"));
-        root.append(pulseTablePanel("ZFS Pools", pools.length, ["Pool", "Node", "Capacity", "Fragmentation", "Dedup", "Health", "Details"], pools, "proxmox-zfs"));
+        root.append(groupedTablePanel("VM & LXC", guestGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Guest", "Type", "VMID", "System", "CPU", "Memory", "State", "Details"], guestGroups, "proxmox-guests"));
+        root.append(groupedTablePanel("Storage", storageGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Storage", "Type", "Content", "Capacity", "Scope", "State", "Details"], storageGroups, "proxmox-storage"));
+        root.append(groupedTablePanel("Physical Disks & SMART", diskGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Disk", "Device", "Model / Serial", "Media", "Size", "Used by", "Wear", "SMART", "Details"], diskGroups, "proxmox-disks"));
+        root.append(groupedTablePanel("ZFS Pools", poolGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Pool", "Capacity", "Fragmentation", "Dedup", "Health", "Details"], poolGroups, "proxmox-zfs"));
         return root;
       }
 
@@ -495,7 +534,13 @@
         if (!attrs.parent_provider || !attrs.parent_provider_instance || !attrs.parent_resource_id) return "—";
         const key = `${snapshot.source_client_uuid}\u0000${attrs.parent_provider}\u0000${attrs.parent_provider_instance}`;
         const parent = (state.fullSnapshots.get(key)?.resources || []).find((item) => item.id === attrs.parent_resource_id);
-        return parent?.name || parent?.id || String(attrs.parent_resource_id);
+        const parentName = parent?.name || parent?.id || String(attrs.parent_resource_id);
+        const site = providerInstanceLabel(attrs.parent_provider_instance);
+        return site && site !== parentName ? `${site} / ${parentName}` : parentName;
+      }
+
+      function providerInstanceLabel(value) {
+        return String(value || "").replace(/-(?:agent-)?canary$/i, "").replace(/-test$/i, "") || "Unknown site";
       }
 
       function percentCell(value) { return textCell(Number.isFinite(Number(value)) ? `${Math.round(Number(value) * 100)}%` : "—"); }
@@ -1255,7 +1300,7 @@
 
       function metricCard(value, label) {
         const card = element("article", "metric");
-        const strong = document.createElement("strong"); strong.textContent = String(Number(value || 0));
+        const strong = document.createElement("strong"); strong.textContent = String(value ?? 0);
         const caption = document.createElement("span"); caption.textContent = label;
         card.append(strong, caption); return card;
       }

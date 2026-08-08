@@ -80,7 +80,7 @@ describe("SnapshotRegistry", () => {
     })), 300), "retired");
   });
 
-  it("marks expired snapshots stale and removes them only after seven more days", () => {
+  it("marks expired snapshots stale and removes them after one day", () => {
     let now = new Date("2026-08-03T00:00:00Z");
     const registry = new SnapshotRegistry(new MemoryStore(), () => now);
     registry.apply("client-a", parseSnapshotInput(validSnapshot({ ttl_seconds: 30 })), 300);
@@ -89,7 +89,7 @@ describe("SnapshotRegistry", () => {
     expect(registry.list()).toHaveLength(1);
     expect(registry.list()[0].stale).toBe(true);
     expect(registry.overview().stale).toBe(1);
-    now = new Date("2026-08-10T00:00:31Z");
+    now = new Date("2026-08-04T00:00:31Z");
     expect(registry.pruneExpired()).toBe(1);
     expect(registry.list()).toHaveLength(0);
   });

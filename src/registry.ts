@@ -27,7 +27,11 @@ export class SnapshotRejectedError extends Error {
 const MAX_SCOPES_PER_CLIENT = 32;
 const MAX_SCOPES_TOTAL = 512;
 const MAX_GENERATIONS_PER_SCOPE = 1024;
-const STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+// The registry stores latest snapshots, not historical telemetry. Keeping an
+// abandoned scope for a week makes removed test providers look like a live
+// critical outage for days. Retain stale data for one day so operators can
+// diagnose a recent disappearance, then remove it from health and navigation.
+const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export interface SnapshotView extends StoredSnapshot {
   stale: boolean;

@@ -408,6 +408,12 @@ main { padding-top: 10px; }
   background: transparent;
   box-shadow: none;
 }
+.overview.provider-overview {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  margin-bottom: 14px;
+}
+.provider-overview .metric strong { font-size: 18px; }
+.provider-overview .metric:last-child { border-right: 0; }
 #resources {
   overflow: visible;
   border: 0;
@@ -600,6 +606,15 @@ main { padding-top: 10px; }
 .inline-raw { grid-column: 1 / -1; margin: 0; padding: 0 2px; }
 .inline-raw pre { position: static !important; width: 100% !important; max-width: none !important; padding: 8px; border: 1px solid var(--pulse-border); border-radius: 5px; background: var(--pulse-surface); box-shadow: none !important; }
 .proxmox-storage .pulse-table { min-width: 1080px; }
+.proxmox-nodes .pulse-table { min-width: 980px; }
+.proxmox-guests .pulse-table { min-width: 980px; }
+.proxmox-disks .pulse-table { min-width: 1100px; }
+.proxmox-zfs .pulse-table { min-width: 780px; }
+.nvidia-gpus .pulse-table { min-width: 1040px; }
+.wsl-distributions .pulse-table { min-width: 820px; }
+.slurm-cluster .pulse-table { min-width: 980px; }
+.slurm-partitions .pulse-table { min-width: 820px; }
+.slurm-jobs .pulse-table { min-width: 960px; }
 
 footer { padding: 2px 2px 0; }
 
@@ -648,4 +663,80 @@ footer { padding: 2px 2px 0; }
   .detail-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .snapshot-head, .panel-head, .resource-main { align-items: stretch; flex-direction: column; }
   input[type="search"] { min-width: 100%; }
+}
+
+/* Keep the operational columns visible at Komari's common embedded-page
+   widths. Secondary identity/detail fields remain available in row details. */
+@media (max-width: 1000px) {
+  /* Provider summaries have between three and five compact cards. Let them
+     consume one row whenever the embedded page has enough room instead of
+     forcing a visually orphaned fourth or fifth card onto a second row. */
+  .provider-overview { grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)) !important; }
+  .pulse-table { min-width: 680px; }
+
+  .hosts .pulse-table { min-width: 680px; }
+  .hosts .pulse-table th, .hosts .pulse-table td { padding-inline: 8px; }
+  .hosts .pulse-table th:first-child, .hosts .pulse-table td:first-child { width: 17%; }
+  .hosts .pulse-table th:nth-child(2), .hosts .pulse-table td:nth-child(2) { width: 18%; }
+  .hosts .pulse-table th:nth-child(4), .hosts .pulse-table td:nth-child(4) { width: 14%; }
+  .hosts .pulse-table th:nth-child(5), .hosts .pulse-table td:nth-child(5) { width: 12%; padding-left: 8px; }
+  .hosts .pulse-table th:nth-child(6), .hosts .pulse-table td:nth-child(6),
+  .hosts .pulse-table th:nth-child(7), .hosts .pulse-table td:nth-child(7),
+  .hosts .pulse-table th:nth-child(8), .hosts .pulse-table td:nth-child(8) { width: 13%; }
+  .hosts .pulse-table th:nth-child(4) { padding-right: 8px; }
+  .hosts th:nth-child(3), .hosts td:nth-child(3),
+  .hosts th:nth-child(9), .hosts td:nth-child(9),
+  .hosts th:nth-child(10), .hosts td:nth-child(10) { display: none; }
+
+  .containers .pulse-table { min-width: 700px; }
+  .containers th:nth-child(7), .containers td:nth-child(7),
+  .containers th:nth-child(8), .containers td:nth-child(8),
+  .containers th:nth-child(9), .containers td:nth-child(9),
+  .containers th:nth-child(10), .containers td:nth-child(10) { display: none; }
+
+  .proxmox-nodes .pulse-table { min-width: 660px; }
+  .proxmox-nodes th:nth-child(3), .proxmox-nodes td:nth-child(3),
+  .proxmox-nodes th:nth-child(8), .proxmox-nodes td:nth-child(8) { display: none; }
+
+  .proxmox-guests .pulse-table { min-width: 620px; }
+  .proxmox-guests th:nth-child(2), .proxmox-guests td:nth-child(2),
+  .proxmox-guests th:nth-child(4), .proxmox-guests td:nth-child(4),
+  .proxmox-guests th:nth-child(8), .proxmox-guests td:nth-child(8) { display: none; }
+
+  .proxmox-storage .pulse-table { min-width: 560px; }
+  .proxmox-storage th:nth-child(3), .proxmox-storage td:nth-child(3),
+  .proxmox-storage th:nth-child(5), .proxmox-storage td:nth-child(5),
+  .proxmox-storage th:nth-child(7), .proxmox-storage td:nth-child(7) { display: none; }
+
+  .proxmox-disks .pulse-table { min-width: 600px; }
+  .proxmox-disks th:nth-child(2), .proxmox-disks td:nth-child(2),
+  .proxmox-disks th:nth-child(3), .proxmox-disks td:nth-child(3),
+  .proxmox-disks th:nth-child(6), .proxmox-disks td:nth-child(6),
+  .proxmox-disks th:nth-child(7), .proxmox-disks td:nth-child(7),
+  .proxmox-disks th:nth-child(9), .proxmox-disks td:nth-child(9) { display: none; }
+
+  .proxmox-zfs .pulse-table { min-width: 560px; }
+  .proxmox-zfs th:nth-child(4), .proxmox-zfs td:nth-child(4),
+  .proxmox-zfs th:nth-child(6), .proxmox-zfs td:nth-child(6) { display: none; }
+
+  .nvidia-gpus .pulse-table { min-width: 680px; }
+  .nvidia-gpus th:nth-child(3), .nvidia-gpus td:nth-child(3),
+  .nvidia-gpus th:nth-child(4), .nvidia-gpus td:nth-child(4),
+  .nvidia-gpus th:nth-child(9), .nvidia-gpus td:nth-child(9) { display: none; }
+
+  .wsl-distributions .pulse-table { min-width: 0; }
+  .wsl-distributions th:nth-child(5), .wsl-distributions td:nth-child(5),
+  .wsl-distributions th:nth-child(6), .wsl-distributions td:nth-child(6) { display: none; }
+
+  .slurm-cluster .pulse-table { min-width: 660px; }
+  .slurm-cluster th:nth-child(4), .slurm-cluster td:nth-child(4),
+  .slurm-cluster th:nth-child(5), .slurm-cluster td:nth-child(5) { display: none; }
+
+  .slurm-partitions .pulse-table { min-width: 560px; }
+  .slurm-partitions th:nth-child(5), .slurm-partitions td:nth-child(5) { display: none; }
+
+  .slurm-jobs .pulse-table { min-width: 560px; }
+  .slurm-jobs th:nth-child(6), .slurm-jobs td:nth-child(6),
+  .slurm-jobs th:nth-child(7), .slurm-jobs td:nth-child(7),
+  .slurm-jobs th:nth-child(8), .slurm-jobs td:nth-child(8) { display: none; }
 }
