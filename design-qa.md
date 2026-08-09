@@ -1,67 +1,64 @@
-# Design QA — detail affordances and shell alignment
+# Design QA — operations pages, Docker actions, and row details
 
 ## Evidence
 
 - Source visual truth:
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-1746a464-91ed-4128-8859-aa02ee5ab3e6.png` (shell alignment)
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-956e5dfc-fd3e-498b-bfd0-678bde2c76d0.png` (Docker tabs)
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-61a0b87a-7cf1-4cb1-a3b0-2c8e0dad1721.png` (Proxmox detail controls)
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-2e6ebd76-a077-4e74-b37c-e9ddcffcd7bd.png` (GPU detail controls)
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-fb71102e-f9b6-471e-9141-c8ea636402bc.png` (WSL detail controls)
-  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-55d08dde-ef4b-480f-999d-5025ad3d9165.png` (Slurm detail controls)
+  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-075c65c4-221e-438d-b198-ff4a2a3fb879.png` — Alerts overview.
+  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-e9d6e1f7-ed8d-4545-9e3a-32671a82ccca.png` — Alert history.
+  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-2b512cbe-0ed8-4e43-868c-06b39f0b6a2a.png` — Actions.
+  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-fecd01fb-2aaa-4b82-886a-c9935636593c.png` — Patrol.
+  - `/var/folders/dp/xg5v2vjd2pgfhdzl59vbwp0m0000gn/T/codex-clipboard-c052538b-2818-4333-89b1-c2522787af5c.png` — Docker host bars and actions.
 - Browser-rendered implementation:
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/01-docker-overview-after.png`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/02-docker-containers-after.png`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/06-proxmox-collapsed.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/07-gpu-collapsed.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/08-wsl-collapsed.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/09-slurm-collapsed.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/03-gpu-expanded-viewport.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/04-wsl-expanded-viewport.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/05-slurm-expanded-viewport.jpg`
-- Same-input comparison boards (left source, right implementation):
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/compare-docker.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/compare-proxmox.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/compare-gpu.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/compare-wsl.jpg`
-  - `/Users/ljayi/Documents/ChatGPT/Github/disky-ui-detail-qa-2026-08-09/compare-slurm.jpg`
+  - `design-qa/docker-overview-2026-08-09.png`
+  - `design-qa/alerts-overview-2026-08-09.png`
+- Same-input comparison boards (source left, implementation right):
+  - `design-qa/compare-docker-overview.png`
+  - `design-qa/compare-alerts-overview.png`
 - Test URL: `https://komari14-test-161-153-118-25.sslip.io/api/plugin/disky/pages/`
-- Browser CSS viewport: 1423 × 805, device pixel ratio 1.
-- Source images: 1423 × 805 pixels. Browser screenshots: 1408 × 797 pixels because the in-app browser capture excludes its reserved rails; comparison boards normalize both sides to 700 × 396 pixels.
-- State: light theme, live integration data, authenticated test Komari 1.4.1 environment.
+- Browser CSS viewport: 1280 × 720, DPR 1, light theme, authenticated Komari 1.4.1 test environment.
 
 ## Findings
 
 No actionable P0, P1, or P2 differences remain for the requested scope.
 
-- Fonts and typography: the existing Disky/Pulse type scale, weights, labels, and dense-table hierarchy remain unchanged and consistent across the compared views.
-- Spacing and layout rhythm: header and workspace share the same horizontal content edges. Browser measurements were 30.921875/1377.078125 for the header and 30.90625/1377.078125 for the workspace (sub-pixel rounding only).
-- Colors and visual tokens: no palette changes were introduced; active tabs, borders, status colors, and surfaces continue using the existing Pulse-inspired tokens.
-- Image quality and asset fidelity: these screens contain no product imagery. Existing icon assets and CSS-driven table affordances remain sharp at DPR 1.
-- Copy and content: resource labels and table data are preserved. Only redundant `Details`/`View` labels were removed as requested.
-- Docker behavior: Overview shows Hosts plus Containers; Containers omits Hosts and shows the container workspace only.
-- Detail behavior: Proxmox and GPU retain the leading chevron and no longer render a trailing View column. WSL and Slurm now use the same leading-chevron pattern and render inline Identity/Attributes/Metrics details.
+- Shell and navigation: provider navigation stays on the left; Alerts, Actions, Patrol, and Settings are available on the right and switch to dedicated pages.
+- Docker system identity: verbose OS strings are reduced to a concise OS family chip. Full details remain in the expanded row.
+- Metric bars: CPU, memory, and disk now share one full-width bar treatment. Percent and capacity text no longer overlap at the 1280px embedded viewport.
+- Container actions: the action column remains visible at the common embedded width. Start/Stop/Restart controls are backed by the plugin action route and render disabled while the safety setting is off.
+- Details: Docker Containers, Compose, Swarm, Images, Storage, and Networks use a leading chevron and inline detail surface. No trailing View/Details column remains.
+- Chevron alignment: measured center Y equals the containing cell center before and after expansion; rotation uses the element center.
+- Alerts: Overview and History are functional and display real active/resolved alert state. The test snapshot currently has zero alerts, so the empty state is expected.
+- Actions: Open and History are functional and show only Disky-tagged Komari tasks.
+- Patrol: Run Patrol performs a real POST and refreshes watch-only health results.
+- Settings: shows only Disky-owned controls and links to Komari plugin administration; it does not duplicate account or global notification settings.
 
-## Primary interactions tested
+## Interactions tested
 
-- Switched between Docker Overview and Containers and confirmed distinct content.
-- Expanded a Proxmox resource and confirmed the inline detail panel appeared.
-- Expanded a GPU row and confirmed one inline detail panel appeared.
-- Expanded the WSL row and confirmed Identity/Attributes content appeared.
-- Expanded Slurm Cluster, Partition, and Job rows independently and confirmed three inline detail panels appeared.
-- Confirmed there is no exact `View` text and no trailing `Details` header on Proxmox, GPU, WSL, or Slurm.
-- Checked browser warning and error logs: none.
+- Switched through all seven Docker tabs.
+- Confirmed every Docker inventory table has leading chevrons and no trailing View/Details header.
+- Expanded a Docker row and confirmed its inline detail row became visible.
+- Measured the chevron center before and after expansion; it remained centered while rotating 90 degrees.
+- Confirmed the Actions column is visible at 1280px and memory labels do not overlap capacity text.
+- Opened Alerts Overview/History and Actions Open/History.
+- Ran Patrol and confirmed its timestamp/result content refreshed.
+- Opened Settings and confirmed TTL, Patrol, action safety, and memory thresholds match managed plugin configuration.
+- Confirmed container action buttons are disabled while `container_actions_enabled=false`.
+- Checked browser warning/error logs after all interactions: none.
+
+## Automated verification
+
+- `npm test`: 44 passed.
+- `npm run typecheck`: passed.
+- Inline page JavaScript parse: passed.
+- `npm run artifact`: package verification passed before test deployment.
+- Test-only Dokploy compose recreated with Komari 1.4.1; production was not changed.
 
 ## Comparison history
 
-1. Initial evidence showed the app header wider than the lower workspace, Docker Overview and Containers sharing the same host section, redundant trailing View columns on Proxmox/GPU, and non-functional WSL/Slurm View controls.
-2. The implementation introduced shared shell width/gutter tokens, separated Docker tab rendering, removed redundant trailing detail columns, and converted WSL/Slurm rows to the existing expandable-row interaction.
-3. Post-fix browser evidence confirmed exact shell alignment, distinct Docker tabs, functional chevrons on all requested providers, working inline detail surfaces, and an empty browser warning/error log.
-
-Focused comparisons were necessary for each dense table because the changed affordances are small. The five comparison boards above show the relevant first/last columns and shell edges at equal normalized size; expanded-state screenshots separately verify the new inline surfaces.
-
-## Follow-up polish
-
-No P3 follow-up is required for this request.
+1. Initial state lacked operations pages, had no real container action path, retained ineffective trailing View controls in Docker sub-tabs, used verbose host system strings, and allowed metric text to collide.
+2. Added real admin-only plugin endpoints for alert history, task-backed actions, patrol, and managed settings. Added the corresponding UI surfaces.
+3. Converted every Docker resource table to the shared expandable-row model and centered the chevron rotation box.
+4. Browser QA found Actions outside the initial viewport and capacity text collisions. Column widths and metric-bar layout were adjusted and re-tested.
+5. Final browser validation confirmed all requested interactions, no console errors, centered chevrons, visible actions, and safe disabled controls in the test environment.
 
 final result: passed

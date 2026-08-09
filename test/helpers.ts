@@ -7,6 +7,7 @@ export class MemoryStore implements SnapshotStore {
     active_generations: {},
     watermarks: {},
     retired_generations: {},
+    alerts: {},
   };
   saves = 0;
 

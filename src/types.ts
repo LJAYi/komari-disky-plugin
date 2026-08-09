@@ -51,6 +51,7 @@ export interface SnapshotDatabase {
   active_generations: Record<string, string>;
   watermarks: Record<string, Record<string, SnapshotWatermark>>;
   retired_generations: Record<string, Record<string, string>>;
+  alerts: Record<string, AlertRecord>;
 }
 
 export interface SnapshotWatermark {
@@ -74,7 +75,8 @@ export interface SnapshotOverview {
 export type HealthSeverity = "warning" | "critical";
 
 export interface HealthIssue {
-  code: "snapshot_stale" | "provider_missing" | "smart_failed" | "storage_pressure" | "swarm_replicas";
+  code: "snapshot_stale" | "provider_missing" | "smart_failed" | "storage_pressure" | "swarm_replicas" |
+    "docker_memory_pressure" | "docker_unhealthy";
   severity: HealthSeverity;
   source_client_uuid: string;
   provider: string;
@@ -83,6 +85,21 @@ export interface HealthIssue {
   resource_name?: string;
   message: string;
   observed_at: string;
+}
+
+export interface AlertRecord extends HealthIssue {
+  id: string;
+  fingerprint: string;
+  status: "active" | "resolved";
+  first_seen: string;
+  last_seen: string;
+  resolved_at?: string;
+  occurrences: number;
+}
+
+export interface HealthPolicy {
+  container_memory_warning_percent: number;
+  container_memory_critical_percent: number;
 }
 
 export interface HealthSummary {

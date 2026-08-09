@@ -56,4 +56,23 @@ describe("provider workspaces", () => {
     expect(page).toContain('dockerSnapshots.length && state.view === "overview"');
     expect(page).not.toContain('state.view === "overview" || state.view === "containers"');
   });
+
+  it("ships real operations navigation and container actions", () => {
+    for (const view of ["alerts", "actions", "patrol", "settings"]) {
+      expect(page).toContain(`data-operation-view="${view}"`);
+    }
+    expect(page).toContain('requestJSON(`/api/disky/v1/${state.operationView}`)');
+    expect(page).toContain("containerActionCell(snapshot, resource)");
+    expect(page).toContain('requestJSON("/api/disky/v1/actions", { method: "POST"');
+    expect(page).toContain('window.top.location.href = "/admin/plugins/config"');
+  });
+
+  it("uses leading chevrons without trailing Docker View columns", () => {
+    expect(page).toContain('element("span", "row-chevron")');
+    for (const header of [
+      '"Mounts", "Details"', '"Created", "Details"', '"Mountpoint", "Details"',
+      '"IPv6", "Details"', '"Service names", "Details"', '"State", "Details"',
+    ]) expect(page).not.toContain(header);
+    expect(page).not.toContain('button.textContent = "View"');
+  });
 });

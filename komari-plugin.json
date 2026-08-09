@@ -36,6 +36,36 @@
           "zh-CN": "Agent 未指定 TTL 时使用。有效范围为 30 至 86400 秒。",
           "en": "Used when the agent omits TTL. Valid range: 30 to 86400 seconds."
         }
+      },
+      {
+        "key": "patrol_enabled",
+        "name": { "zh-CN": "启用 Patrol 巡检", "en": "Enable Patrol" },
+        "type": "switch",
+        "default": true,
+        "required": true,
+        "help": { "zh-CN": "对最新资源快照执行只读健康检查。", "en": "Runs read-only health checks against the latest resource snapshots." }
+      },
+      {
+        "key": "container_actions_enabled",
+        "name": { "zh-CN": "启用容器操作", "en": "Enable container actions" },
+        "type": "switch",
+        "default": false,
+        "required": true,
+        "help": { "zh-CN": "允许管理员通过 Komari 原生任务通道执行 start、stop 和 restart。", "en": "Lets administrators execute start, stop, and restart through Komari's native task channel." }
+      },
+      {
+        "key": "container_memory_warning_percent",
+        "name": { "zh-CN": "容器内存警告阈值（%）", "en": "Container memory warning threshold (%)" },
+        "type": "number",
+        "default": 85,
+        "required": true
+      },
+      {
+        "key": "container_memory_critical_percent",
+        "name": { "zh-CN": "容器内存严重阈值（%）", "en": "Container memory critical threshold (%)" },
+        "type": "number",
+        "default": 95,
+        "required": true
       }
     ]
   },

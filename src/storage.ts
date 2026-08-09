@@ -40,6 +40,7 @@ function emptyDatabase(): SnapshotDatabase {
     active_generations: {},
     watermarks: {},
     retired_generations: {},
+    alerts: {},
   };
 }
 

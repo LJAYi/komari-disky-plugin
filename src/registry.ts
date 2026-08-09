@@ -1,6 +1,8 @@
 import type {
   ApplyResult,
+  AlertRecord,
   HealthIssue,
+  HealthPolicy,
   HealthSummary,
   ResourceSnapshotInput,
   SnapshotDatabase,
@@ -32,6 +34,10 @@ const MAX_GENERATIONS_PER_SCOPE = 1024;
 // critical outage for days. Retain stale data for one day so operators can
 // diagnose a recent disappearance, then remove it from health and navigation.
 const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_HEALTH_POLICY: HealthPolicy = {
+  container_memory_warning_percent: 85,
+  container_memory_critical_percent: 95,
+};
 
 export interface SnapshotView extends StoredSnapshot {
   stale: boolean;
@@ -43,6 +49,7 @@ export class SnapshotRegistry {
   constructor(
     private readonly store: SnapshotStore,
     private readonly now: () => Date = () => new Date(),
+    private readonly policy: HealthPolicy = DEFAULT_HEALTH_POLICY,
   ) {
     this.database = normalizeDatabase(store.load());
   }
@@ -110,6 +117,7 @@ export class SnapshotRegistry {
     this.database.watermarks[scope] ||= {};
     this.database.watermarks[scope][input.generation_id] = watermarkFrom(snapshot);
     this.database.snapshots[scope] = snapshot;
+    this.reconcileAlerts(receivedAt);
     this.persist();
     return { status: "accepted", snapshot };
   }
@@ -145,7 +153,7 @@ export class SnapshotRegistry {
   health(): HealthSummary {
     const now = this.now();
     const issues = Object.values(this.database.snapshots).flatMap((snapshot) =>
-      snapshotHealthIssues(snapshot, now),
+      snapshotHealthIssues(snapshot, now, this.policy),
     ).sort((left, right) => severityRank(right.severity) - severityRank(left.severity) ||
       left.source_client_uuid.localeCompare(right.source_client_uuid) ||
       left.provider.localeCompare(right.provider) ||
@@ -159,6 +167,13 @@ export class SnapshotRegistry {
       issues,
       generated_at: now.toISOString(),
     };
+  }
+
+  alerts(): AlertRecord[] {
+    this.reconcileAlerts(this.now());
+    return Object.values(this.database.alerts)
+      .sort((left, right) => Number(right.status === "active") - Number(left.status === "active") ||
+        Date.parse(right.last_seen) - Date.parse(left.last_seen));
   }
 
   summaries(filter: Partial<SnapshotScope> = {}): SnapshotSummary[] {
@@ -187,8 +202,52 @@ export class SnapshotRegistry {
         removed += 1;
       }
     }
-    if (removed > 0) this.persist();
+    if (removed > 0) {
+      this.reconcileAlerts(this.now());
+      this.persist();
+    }
     return removed;
+  }
+
+  private reconcileAlerts(now: Date): void {
+    const issues = Object.values(this.database.snapshots).flatMap((snapshot) =>
+      snapshotHealthIssues(snapshot, now, this.policy),
+    );
+    const active = new Map(issues.map((issue) => [alertFingerprint(issue), issue]));
+    let changed = false;
+    for (const [fingerprint, issue] of active) {
+      const existing = this.database.alerts[fingerprint];
+      if (!existing) {
+        this.database.alerts[fingerprint] = {
+          ...issue,
+          id: fingerprint,
+          fingerprint,
+          status: "active",
+          first_seen: issue.observed_at || now.toISOString(),
+          last_seen: now.toISOString(),
+          occurrences: 1,
+        };
+        changed = true;
+        continue;
+      }
+      const reactivated = existing.status === "resolved";
+      existing.status = "active";
+      existing.last_seen = now.toISOString();
+      existing.severity = issue.severity;
+      existing.message = issue.message;
+      existing.observed_at = issue.observed_at;
+      delete existing.resolved_at;
+      if (reactivated) existing.occurrences += 1;
+      changed = true;
+    }
+    for (const [fingerprint, alert] of Object.entries(this.database.alerts)) {
+      if (alert.status !== "active" || active.has(fingerprint)) continue;
+      alert.status = "resolved";
+      alert.resolved_at = now.toISOString();
+      alert.last_seen = now.toISOString();
+      changed = true;
+    }
+    if (changed) this.database.alerts = trimAlerts(this.database.alerts);
   }
 
   private assertScopeCapacity(sourceClientUUID: string): void {
@@ -220,7 +279,7 @@ export class SnapshotRegistry {
   }
 }
 
-function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date): HealthIssue[] {
+function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date, policy: HealthPolicy): HealthIssue[] {
   const issues: HealthIssue[] = [];
   const nowMs = now.getTime();
   const receivedMs = Date.parse(snapshot.received_at);
@@ -275,6 +334,23 @@ function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date): HealthIssue[
           `Swarm 副本不足：${running}/${desired}`, snapshot.collected_at));
       }
     }
+    if (resource.type === "docker.container") {
+      const used = metrics["memory.used_bytes"];
+      const limit = metrics["memory.limit_bytes"];
+      if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
+        const percent = used / limit * 100;
+        if (percent >= policy.container_memory_warning_percent) {
+          issues.push(resourceIssue(scope, resource, "docker_memory_pressure",
+            percent >= policy.container_memory_critical_percent ? "critical" : "warning",
+            `容器内存已使用 ${percent.toFixed(1)}%（${formatBytes(used)}/${formatBytes(limit)}）`, snapshot.collected_at));
+        }
+      }
+      const health = attributes.health;
+      if (typeof health === "string" && /^(unhealthy|failed?|critical)$/i.test(health.trim())) {
+        issues.push(resourceIssue(scope, resource, "docker_unhealthy", "critical",
+          `容器健康检查异常：${health}`, snapshot.collected_at));
+      }
+    }
   }
   return issues;
 }
@@ -304,6 +380,24 @@ function smartHealthFailed(value: string): boolean {
 
 function severityRank(severity: HealthIssue["severity"]): number {
   return severity === "critical" ? 2 : 1;
+}
+
+function alertFingerprint(issue: HealthIssue): string {
+  return [issue.source_client_uuid, issue.provider, issue.provider_instance, issue.resource_id || "scope", issue.code].join("|");
+}
+
+function trimAlerts(alerts: Record<string, AlertRecord>): Record<string, AlertRecord> {
+  return Object.fromEntries(Object.entries(alerts)
+    .sort(([, left], [, right]) => Date.parse(right.last_seen) - Date.parse(left.last_seen))
+    .slice(0, 1000));
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = value; let index = 0;
+  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+  return `${size.toFixed(index === 0 || size >= 10 ? 0 : 1)} ${units[index]}`;
 }
 
 function countResourceTypes(resources: Array<{ type: string }>): Record<string, number> {
@@ -346,6 +440,7 @@ function normalizeDatabase(database: SnapshotDatabase): SnapshotDatabase {
   database.active_generations ||= {};
   database.watermarks ||= {};
   database.retired_generations ||= {};
+  database.alerts ||= {};
   for (const [key, snapshot] of Object.entries(database.snapshots)) {
     if (!snapshot.generation_id) continue;
     database.active_generations[key] ||= snapshot.generation_id;
@@ -363,5 +458,6 @@ function emptyDatabase(): SnapshotDatabase {
     active_generations: {},
     watermarks: {},
     retired_generations: {},
+    alerts: {},
   };
 }

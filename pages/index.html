@@ -102,6 +102,12 @@
         <button type="button" data-provider-view="windows_wsl">WSL</button>
         <button type="button" data-provider-view="slurm">Slurm</button>
       </nav>
+      <nav class="operations-nav" aria-label="运维功能">
+        <button type="button" data-operation-view="alerts">Alerts</button>
+        <button type="button" data-operation-view="actions">Actions</button>
+        <button type="button" data-operation-view="patrol">Patrol</button>
+        <button type="button" data-operation-view="settings">Settings</button>
+      </nav>
       <div class="app-actions"><span class="connection-status">Connected</span><button id="header-refresh" type="button" aria-label="刷新" title="刷新">↻</button></div>
     </header>
     <main>
@@ -146,6 +152,7 @@
         <button id="more" class="hidden" type="button">加载更多</button>
         </section>
       </section>
+      <section id="operations-page" class="operations-page hidden" aria-live="polite"></section>
 
       <footer id="updated">正在读取…</footer>
     </main>
@@ -174,7 +181,8 @@
         summaries: [], offset: 0, total: 0, loading: false,
         clientNames: new Map(), clients: new Map(), expanded: new Map(),
         clientStatus: new Map(), fullSnapshots: new Map(), tableExpanded: new Set(),
-        view: "overview", providerView: "docker", statusFilter: "all", grouped: true
+        view: "overview", providerView: "docker", operationView: "", operationTab: "overview",
+        statusFilter: "all", grouped: true, alerts: [], actions: [], patrol: null, settings: null
       };
       const overviewLabels = {
         clients: "设备", providers: "Provider", snapshots: "快照",
@@ -202,6 +210,8 @@
         renderSummaries();
       }));
       document.querySelectorAll("[data-provider-view]").forEach((button) => button.addEventListener("click", async () => {
+        state.operationView = "";
+        syncTopNavigation();
         state.providerView = button.dataset.providerView;
         if (state.providerView === "docker") state.view = "overview";
         document.querySelectorAll("[data-provider-view]").forEach((item) => {
@@ -216,13 +226,41 @@
         catch (error) { showError(error); }
         renderSummaries();
       }));
+      document.querySelectorAll("[data-operation-view]").forEach((button) => button.addEventListener("click", async () => {
+        state.operationView = button.dataset.operationView;
+        state.operationTab = state.operationView === "alerts" ? "overview" : state.operationView === "actions" ? "open" : "";
+        syncTopNavigation();
+        await loadOperationView().catch(showError);
+        renderOperationView();
+      }));
 
       refreshAll().catch(showError);
 
       async function refreshAll() {
-        await Promise.all([loadOverview(), loadNodes(), loadHealth()]);
+        await Promise.all([loadOverview(), loadNodes(), loadHealth(), loadManagedSettings()]);
         renderHealth();
         await loadSummaries(true);
+        if (state.operationView) await loadOperationView().catch(showError);
+        if (state.operationView) renderOperationView();
+      }
+
+      async function loadManagedSettings() {
+        try { state.settings = (await requestJSON("/api/disky/v1/settings")).data; }
+        catch (error) { if (error.status !== 401 && error.status !== 403) throw error; }
+      }
+
+      function syncTopNavigation() {
+        document.querySelectorAll("[data-provider-view]").forEach((button) => button.classList.toggle("active", !state.operationView && button.dataset.providerView === state.providerView));
+        document.querySelectorAll("[data-operation-view]").forEach((button) => button.classList.toggle("active", button.dataset.operationView === state.operationView));
+        document.querySelector(".workspace").classList.toggle("hidden", Boolean(state.operationView));
+        document.querySelector("#operations-page").classList.toggle("hidden", !state.operationView);
+      }
+
+      async function loadOperationView() {
+        if (!state.operationView) return;
+        const result = await requestJSON(`/api/disky/v1/${state.operationView}`);
+        state[state.operationView] = result.data;
+        if (state.operationView === "alerts") state.alertSummary = result.summary || {};
       }
 
       async function loadHealth() {
@@ -616,7 +654,7 @@
           const role = nodes.find((item) => item.attributes?.self)?.attributes?.role || nodes[0]?.attributes?.role || "—";
           const cells = [
             hostNameCell(state.clientNames.get(snapshot.source_client_uuid) || engine.name || snapshot.source_client_uuid, engine.status),
-            textCell(attrs.operating_system || client.os || "—", attrs.architecture || client.arch || ""),
+            systemChipCell(attrs.operating_system || client.os || "—"),
             textCell(attrs.server_version || "—"),
             numberCell(containers), metricBarCell(latest.cpu, 100, "percent"),
             usageBarCell(latest.ram, latest.ram_total), usageBarCell(latest.disk, latest.disk_total),
@@ -642,18 +680,18 @@
             if ((needle && !text.includes(needle)) || !matchesStatusFilter(resource.status)) return null;
             const metrics = resource.metrics || {};
             const cells = [
-              statusNameCell(resource.name || resource.id, resource.status),
+              hostNameCell(resource.name || resource.id, resource.status),
               textCell(host), textCell(shortImage(attrs.image || "—")), statusCell(attrs.health || resource.status),
               metricBarCell(metrics["cpu.percent"], 100, "percent"), usageBarCell(metrics["memory.used_bytes"], metrics["memory.limit_bytes"]),
               textCell(formatPorts(attrs.ports)), textCell(formatNetworks(attrs.networks)), textCell(formatMounts(attrs.mounts)),
-              detailButtonCell()
+              containerActionCell(snapshot, resource)
             ];
             return expandableRow(cells, containerDetailPanel(resource, { host, compose, swarm, runtime }), `container:${snapshot.source_client_uuid}:${resource.id}`);
           }).filter(Boolean);
           if (rows.length) groups.push({ host, rows });
         }
         for (const group of groups) group.rows.sort((a, b) => a.cells[0].textContent.localeCompare(b.cells[0].textContent));
-        const headers = ["Container", "Host", "Image", "State", "CPU", "Memory", "Ports", "Networks", "Mounts", "Details"];
+        const headers = ["Container", "Host", "Image", "State", "CPU", "Memory", "Ports", "Networks", "Mounts", "Actions"];
         const count = groups.reduce((sum, group) => sum + group.rows.length, 0);
         return state.grouped ? groupedTablePanel("Containers", count, headers, groups, "containers") : pulseTablePanel("Containers", count, headers, groups.flatMap((group) => group.rows), "containers");
       }
@@ -669,14 +707,14 @@
             const usedBy = relatedTargets(resource.id, outgoing, byID, "used_by", "docker.container");
             const text = [resource.name, host, ...arrayValue(attrs.repo_tags), ...usedBy.map((item) => item.name)].join(" ").toLowerCase();
             if (needle && !text.includes(needle)) return null;
-            return [textCell(resource.name || resource.id, shortIDText(attrs.image_id)), textCell(host), textCell(arrayText(attrs.repo_tags)),
+            return expandableResourceRow(resource, [textCell(host), textCell(arrayText(attrs.repo_tags)),
               textCell(formatBytes(resource.metrics?.["size.bytes"])), numberCell(usedBy.length), textCell(usedBy.map((item) => item.name).join(", ") || "—"),
-              textCell(formatCreated(attrs.created)), resourceDetailCell(resource)];
+              textCell(formatCreated(attrs.created))], `image:${snapshot.source_client_uuid}:${resource.id}`);
           }).filter(Boolean);
           if (rows.length) groups.push({ host, rows });
         }
         return groupedTablePanel("Images", groups.reduce((sum, group) => sum + group.rows.length, 0),
-          ["Image", "Host", "Tags", "Size", "In use", "Containers", "Created", "Details"], groups, "images");
+          ["Image", "Host", "Tags", "Size", "In use", "Containers", "Created"], groups, "images");
       }
 
       function storageTables(snapshots, needle) {
@@ -686,22 +724,22 @@
           const resources = snapshot.resources || []; const byID = new Map(resources.map((item) => [item.id, item]));
           const outgoing = relationshipMap(snapshot.relationships || [], "source");
           const engine = resources.find((item) => item.type === "docker.engine");
-          if (engine) engineRows.push([statusNameCell(host, engine.status), textCell(engine.attributes?.storage_driver || "—"),
+          if (engine) engineRows.push(expandableRow([hostNameCell(host, engine.status), textCell(engine.attributes?.storage_driver || "—"),
             textCell(formatBytes(engine.metrics?.["storage.layers_bytes"])), textCell(formatBytes(engine.metrics?.["storage.build_cache_bytes"])),
-            textCell(formatBytes(engine.metrics?.["storage.build_cache_reclaimable_bytes"])), statusCell(engine.status), resourceDetailCell(engine)]);
+            textCell(formatBytes(engine.metrics?.["storage.build_cache_reclaimable_bytes"])), statusCell(engine.status)], genericResourceDetailPanel(engine), `storage-engine:${snapshot.source_client_uuid}:${engine.id}`));
           const rows = resources.filter((item) => item.type === "docker.volume").map((resource) => {
             const attrs = resource.attributes || {}; const mounted = relatedTargets(resource.id, outgoing, byID, "mounted_by", "docker.container");
             const text = [resource.name, host, attrs.driver, attrs.mountpoint, ...mounted.map((item) => item.name)].join(" ").toLowerCase();
             if (needle && !text.includes(needle)) return null;
-            return [statusNameCell(resource.name || resource.id, resource.status), textCell(host), textCell(attrs.driver || "—"),
+            return expandableResourceRow(resource, [textCell(host), textCell(attrs.driver || "—"),
               textCell(formatBytes(resource.metrics?.["size.bytes"])), numberCell(attrs.ref_count ?? mounted.length),
-              textCell(mounted.map((item) => item.name).join(", ") || "—"), textCell(attrs.mountpoint || "—"), resourceDetailCell(resource)];
+              textCell(mounted.map((item) => item.name).join(", ") || "—"), textCell(attrs.mountpoint || "—")], `volume:${snapshot.source_client_uuid}:${resource.id}`);
           }).filter(Boolean);
           if (rows.length) volumeGroups.push({ host, rows });
         }
-        return [pulseTablePanel("Docker Storage", engineRows.length, ["Host", "Driver", "Layers", "Build cache", "Reclaimable", "State", "Details"], engineRows, "docker-storage"),
+        return [pulseTablePanel("Docker Storage", engineRows.length, ["Host", "Driver", "Layers", "Build cache", "Reclaimable", "State"], engineRows, "docker-storage"),
           groupedTablePanel("Volumes", volumeGroups.reduce((sum, group) => sum + group.rows.length, 0),
-            ["Volume", "Host", "Driver", "Size", "Refs", "Mounted by", "Mountpoint", "Details"], volumeGroups, "volumes")];
+            ["Volume", "Host", "Driver", "Size", "Refs", "Mounted by", "Mountpoint"], volumeGroups, "volumes")];
       }
 
       function networksTable(snapshots, needle) {
@@ -712,14 +750,14 @@
             const attrs = resource.attributes || {};
             const text = [resource.name, host, attrs.driver, attrs.scope, JSON.stringify(attrs.subnets || [])].join(" ").toLowerCase();
             if (needle && !text.includes(needle)) return null;
-            return [statusNameCell(resource.name || resource.id, resource.status), textCell(host), textCell(attrs.driver || "—"), textCell(attrs.scope || "—"),
+            return expandableResourceRow(resource, [textCell(host), textCell(attrs.driver || "—"), textCell(attrs.scope || "—"),
               textCell(formatSubnets(attrs.subnets)), numberCell(attrs.attached_containers ?? 0), textCell(attrs.internal ? "Internal" : attrs.ingress ? "Ingress" : "Standard"),
-              textCell(attrs.enable_ipv6 ? "Enabled" : "Disabled"), resourceDetailCell(resource)];
+              textCell(attrs.enable_ipv6 ? "Enabled" : "Disabled")], `network:${snapshot.source_client_uuid}:${resource.id}`);
           }).filter(Boolean);
           if (rows.length) groups.push({ host, rows });
         }
         return groupedTablePanel("Networks", groups.reduce((sum, group) => sum + group.rows.length, 0),
-          ["Network", "Host", "Driver", "Scope", "Subnets", "Attached", "Mode", "IPv6", "Details"], groups, "networks");
+          ["Network", "Host", "Driver", "Scope", "Subnets", "Attached", "Mode", "IPv6"], groups, "networks");
       }
 
       function arrayValue(value) { return Array.isArray(value) ? value : []; }
@@ -741,13 +779,13 @@
             const containers = services.flatMap((service) => relatedTargets(service.id, outgoing, byID, "instance", "docker.container"));
             const text = [project.name, host, ...services.map((item) => item.name)].join(" ").toLowerCase();
             if ((needle && !text.includes(needle)) || !matchesStatusFilter(project.status)) return null;
-            return [statusNameCell(project.name || project.id, project.status), textCell(host), numberCell(services.length),
-              numberCell(containers.length), statusCell(project.status), textCell(services.map((item) => item.name).join(", ") || "—"), resourceDetailCell(project)];
-          }).filter(Boolean).sort((a, b) => a[0].textContent.localeCompare(b[0].textContent));
+            return expandableResourceRow(project, [textCell(host), numberCell(services.length),
+              numberCell(containers.length), statusCell(project.status), textCell(services.map((item) => item.name).join(", ") || "—")], `compose:${snapshot.source_client_uuid}:${project.id}`);
+          }).filter(Boolean).sort((a, b) => a.cells[0].textContent.localeCompare(b.cells[0].textContent));
           if (rows.length) groups.push({ host, rows });
         }
         return groupedTablePanel("Compose Projects", groups.reduce((sum, group) => sum + group.rows.length, 0),
-          ["Project", "Host", "Services", "Containers", "State", "Service names", "Details"], groups);
+          ["Project", "Host", "Services", "Containers", "State", "Service names"], groups);
       }
 
       function swarmTables(snapshots, needle) {
@@ -759,25 +797,24 @@
           for (const node of resources.filter((item) => item.type === "docker.swarm.node")) {
             const attrs = node.attributes || {};
             const text = [node.name, host, node.status, attrs.role, attrs.address].join(" ").toLowerCase();
-            if ((!needle || text.includes(needle)) && matchesStatusFilter(node.status)) nodeRows.push([
-              statusNameCell(node.name || node.id, node.status), textCell(host), textCell(attrs.role || (attrs.manager ? "manager" : "worker")),
-              textCell(attrs.availability || "—"), textCell(attrs.engine_version || "—"), textCell(attrs.address || "—"), statusCell(node.status), resourceDetailCell(node)
-            ]);
+            if ((!needle || text.includes(needle)) && matchesStatusFilter(node.status)) nodeRows.push(expandableResourceRow(node, [textCell(host), textCell(attrs.role || (attrs.manager ? "manager" : "worker")),
+              textCell(attrs.availability || "—"), textCell(attrs.engine_version || "—"), textCell(attrs.address || "—"), statusCell(node.status)
+            ], `swarm-node:${snapshot.source_client_uuid}:${node.id}`));
           }
           const rows = resources.filter((item) => item.type === "docker.swarm.service").map((service) => {
             const attrs = service.attributes || {}; const metrics = service.metrics || {};
             const text = [service.name, host, service.status, attrs.image, attrs.mode].join(" ").toLowerCase();
             if ((needle && !text.includes(needle)) || !matchesStatusFilter(service.status)) return null;
             const tasks = Number.isFinite(metrics["tasks.running"]) ? `${metrics["tasks.running"]} / ${metrics["tasks.desired"] ?? "—"}` : "—";
-            return [statusNameCell(service.name || service.id, service.status), textCell(host), textCell(shortImage(attrs.image || "—")),
-              textCell(attrs.mode || "—"), textCell(tasks), statusCell(service.status), resourceDetailCell(service)];
-          }).filter(Boolean).sort((a, b) => a[0].textContent.localeCompare(b[0].textContent));
+            return expandableResourceRow(service, [textCell(host), textCell(shortImage(attrs.image || "—")),
+              textCell(attrs.mode || "—"), textCell(tasks), statusCell(service.status)], `swarm-service:${snapshot.source_client_uuid}:${service.id}`);
+          }).filter(Boolean).sort((a, b) => a.cells[0].textContent.localeCompare(b.cells[0].textContent));
           if (rows.length) serviceGroups.push({ host, rows });
         }
         return [
-          pulseTablePanel("Swarm Nodes", nodeRows.length, ["Node", "Observed by", "Role", "Availability", "Engine", "Address", "State", "Details"], nodeRows, "swarm-nodes"),
+          pulseTablePanel("Swarm Nodes", nodeRows.length, ["Node", "Observed by", "Role", "Availability", "Engine", "Address", "State"], nodeRows, "swarm-nodes"),
           groupedTablePanel("Swarm Services", serviceGroups.reduce((sum, group) => sum + group.rows.length, 0),
-            ["Service", "Host", "Image", "Mode", "Tasks", "State", "Details"], serviceGroups)
+            ["Service", "Host", "Image", "Mode", "Tasks", "State"], serviceGroups)
         ];
       }
 
@@ -816,13 +853,6 @@
         ], genericResourceDetailPanel(resource), key);
       }
 
-      function detailButtonCell() {
-        const td = document.createElement("td");
-        const button = element("button", "row-detail-button");
-        button.type = "button"; button.textContent = "View";
-        td.append(button); return td;
-      }
-
       function metricBarCell(value, total = 100, mode = "percent") {
         const numeric = Number(value); const maximum = Number(total);
         const percent = Number.isFinite(numeric) && Number.isFinite(maximum) && maximum > 0
@@ -837,8 +867,141 @@
       function usageBarCell(used, total) {
         const td = metricBarCell(used, total, "ratio");
         const label = td.querySelector(".usage-label");
-        if (label && Number.isFinite(Number(used)) && Number(total) > 0) label.title = `${formatBytes(Number(used))} / ${formatBytes(Number(total))}`;
+        if (label && Number.isFinite(Number(used)) && Number(total) > 0) {
+          const detail = element("small", "usage-detail");
+          detail.textContent = `${formatBytes(Number(used))} / ${formatBytes(Number(total))}`;
+          label.after(detail);
+        }
         return td;
+      }
+
+      function systemFamily(value) {
+        const source = String(value || "").trim(); const text = source.toLowerCase();
+        const families = [
+          ["immortalwrt", "ImmortalWrt"], ["fnos", "fnOS"], ["ubuntu", "Ubuntu"], ["debian", "Debian"],
+          ["fedora", "Fedora"], ["centos", "CentOS"], ["rocky", "Rocky Linux"], ["alpine", "Alpine"],
+          ["arch", "Arch Linux"], ["windows", "Windows"], ["darwin", "macOS"], ["macos", "macOS"],
+          ["proxmox", "Proxmox VE"], ["linux", "Linux"]
+        ];
+        return families.find(([key]) => text.includes(key))?.[1] || source.split(/[,(]/, 1)[0] || "—";
+      }
+
+      function systemChipCell(value) {
+        const td = document.createElement("td"); const chip = element("span", "system-chip"); chip.textContent = systemFamily(value); td.append(chip); return td;
+      }
+
+      function containerActionCell(snapshot, resource) {
+        const td = document.createElement("td"); const wrap = element("div", "container-actions");
+        const running = statusKind(resource.status) === "good";
+        for (const action of running ? ["stop", "restart"] : ["start"]) {
+          const button = element("button", `container-action ${action}`); button.type = "button";
+          button.textContent = action[0].toUpperCase() + action.slice(1);
+          if (state.settings?.container_actions_enabled !== true) {
+            button.disabled = true;
+            button.title = "Enable container actions in Disky plugin settings";
+          }
+          button.addEventListener("click", async (event) => {
+            event.stopPropagation();
+            if (!window.confirm(`${button.textContent} container ${resource.name || resource.id}?`)) return;
+            button.disabled = true;
+            try {
+              await requestJSON("/api/disky/v1/actions", { method: "POST", body: {
+                action, client_uuid: snapshot.source_client_uuid, provider_instance: snapshot.provider_instance, resource_id: resource.id
+              }});
+              await loadOperationData("actions");
+              document.querySelector("#updated").textContent = `${resource.name || resource.id}: ${button.textContent} 已提交`;
+            } catch (error) { showError(error); }
+            finally { button.disabled = false; }
+          });
+          wrap.append(button);
+        }
+        td.append(wrap); return td;
+      }
+
+      async function loadOperationData(name) {
+        const result = await requestJSON(`/api/disky/v1/${name}`); state[name] = result.data;
+        if (name === "alerts") state.alertSummary = result.summary || {};
+      }
+
+      function renderOperationView() {
+        const root = document.querySelector("#operations-page"); root.replaceChildren();
+        if (!state.operationView) return;
+        if (state.operationView === "alerts") root.append(alertsPage());
+        if (state.operationView === "actions") root.append(actionsPage());
+        if (state.operationView === "patrol") root.append(patrolPage());
+        if (state.operationView === "settings") root.append(settingsPage());
+      }
+
+      function operationHeader(title, description, actions = []) {
+        const header = element("div", "operation-header"); const copy = element("div");
+        const h1 = document.createElement("h1"); h1.textContent = title; const p = document.createElement("p"); p.textContent = description; copy.append(h1, p);
+        const buttons = element("div", "operation-header-actions"); buttons.append(...actions); header.append(copy, buttons); return header;
+      }
+
+      function operationTabs(items) {
+        const nav = element("nav", "operation-tabs");
+        for (const [value, label] of items) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.classList.toggle("active", state.operationTab === value);
+          button.addEventListener("click", () => { state.operationTab = value; renderOperationView(); }); nav.append(button); }
+        return nav;
+      }
+
+      function alertsPage() {
+        const page = element("div", "operation-workspace"); const alerts = Array.isArray(state.alerts) ? state.alerts : [];
+        page.append(operationHeader("Alerts", "Monitor active resource issues and review resolved events."), operationTabs([["overview", "Overview"], ["history", "History"]]));
+        if (state.operationTab === "overview") {
+          const active = alerts.filter((item) => item.status === "active");
+          page.append(summaryStrip([[active.length, "Active"], [active.filter((item) => item.severity === "critical").length, "Critical"], [active.filter((item) => item.severity === "warning").length, "Warning"], [alerts.filter((item) => item.status === "resolved").length, "Resolved"]]));
+          const list = element("section", "operation-list");
+          if (!active.length) list.append(emptyState("No active alerts."));
+          for (const alert of active) list.append(alertCard(alert)); page.append(list);
+        } else {
+          const rows = alerts.map((alert) => expandableRow([hostNameCell(alert.resource_name || alert.resource_id, alert.status === "active" ? alert.severity : "completed"), textCell(alert.code), textCell(alert.severity), textCell(alert.status), textCell(alert.provider), textCell(formatTime(alert.last_seen_at || alert.resolved_at))], genericObjectDetailPanel(alert), `alert:${alert.id}`));
+          page.append(pulseTablePanel("Alert History", rows.length, ["Resource", "Rule", "Severity", "Status", "Provider", "Last seen"], rows, "alerts-table"));
+        }
+        return page;
+      }
+
+      function alertCard(alert) {
+        const card = element("article", `alert-card ${alert.severity}`); const icon = element("span", "alert-icon"); icon.textContent = alert.severity === "critical" ? "!" : "△";
+        const copy = element("div"); const title = document.createElement("strong"); title.textContent = alert.message || alert.resource_name || alert.code;
+        const meta = element("span"); meta.textContent = `${alert.resource_name || alert.resource_id} · ${alert.provider} · ${formatRelative(alert.last_seen_at)}`; copy.append(title, meta); card.append(icon, copy); return card;
+      }
+
+      function actionsPage() {
+        const page = element("div", "operation-workspace"); const actions = Array.isArray(state.actions) ? state.actions : [];
+        page.append(operationHeader("Actions", "Track container actions submitted through Disky."), operationTabs([["open", "Open"], ["history", "History"]]));
+        const visible = actions.filter((item) => state.operationTab === "open" ? item.status === "running" : item.status !== "running");
+        const rows = visible.map((item) => expandableRow([hostNameCell(item.resource_name || item.resource_id, item.status), textCell(item.action), textCell(state.clientNames.get(item.client_uuid) || item.client_uuid), statusCell(item.status), textCell(formatTime(item.requested_at))], genericObjectDetailPanel(item), `action:${item.task_id}`));
+        page.append(pulseTablePanel(state.operationTab === "open" ? "Open Actions" : "Action History", rows.length, ["Resource", "Action", "Client", "Status", "Requested"], rows, "actions-table")); return page;
+      }
+
+      function patrolPage() {
+        const page = element("div", "operation-workspace"); const patrol = state.patrol || {};
+        const run = document.createElement("button"); run.type = "button"; run.className = "primary-action"; run.textContent = "Run Patrol";
+        run.addEventListener("click", async () => { run.disabled = true; try { state.patrol = (await requestJSON("/api/disky/v1/patrol", { method: "POST" })).data; renderOperationView(); } catch (error) { showError(error); } });
+        const settings = document.createElement("button"); settings.type = "button"; settings.textContent = "Settings"; settings.addEventListener("click", async () => { state.operationView = "settings"; syncTopNavigation(); await loadOperationView(); renderOperationView(); });
+        page.append(operationHeader("Patrol", "Watch-only inspection of the latest provider snapshots.", [settings, run]));
+        page.append(summaryStrip([[patrol.verified_resources || 0, "Resources checked"], [(patrol.issues || []).length, "Issues"], [patrol.status || "—", "Status"], [formatTime(patrol.checked_at), "Last check"]]));
+        const list = element("section", "operation-list"); for (const issue of patrol.issues || []) list.append(alertCard(issue)); if (!(patrol.issues || []).length) list.append(emptyState("Patrol found no current issues.")); page.append(list); return page;
+      }
+
+      function settingsPage() {
+        const page = element("div", "operation-workspace"); const settings = state.settings || {};
+        const manage = document.createElement("button"); manage.type = "button"; manage.className = "primary-action"; manage.textContent = "Manage in Komari";
+        manage.addEventListener("click", () => { window.top.location.href = "/admin/plugins/config"; });
+        page.append(operationHeader("Disky Settings", "Provider behavior and safety controls managed by Komari.", [manage]));
+        const grid = element("section", "settings-grid");
+        const labels = { default_ttl_seconds: "Snapshot TTL", patrol_enabled: "Patrol", container_actions_enabled: "Container actions", container_memory_warning_percent: "Memory warning", container_memory_critical_percent: "Memory critical" };
+        for (const [key, label] of Object.entries(labels)) { const card = element("article", "setting-card"); const title = document.createElement("strong"); title.textContent = label; const value = element("span"); const raw = settings[key]; value.textContent = key.includes("percent") ? `${raw ?? "—"}%` : key.includes("seconds") ? `${raw ?? "—"} seconds` : raw ? "Enabled" : "Disabled"; card.append(title, value); grid.append(card); }
+        page.append(grid); return page;
+      }
+
+      function summaryStrip(items) {
+        const strip = element("section", "operation-summary"); for (const [value, label] of items) { const card = element("article"); const strong = document.createElement("strong"); strong.textContent = String(value); const span = document.createElement("span"); span.textContent = label; card.append(strong, span); strip.append(card); } return strip;
+      }
+
+      function genericObjectDetailPanel(value) {
+        const surface = element("div", "inline-detail-surface"); const panel = element("section", "inline-detail-panel"); const h4 = document.createElement("h4"); h4.textContent = "Details"; const pre = document.createElement("pre"); pre.textContent = JSON.stringify(value, null, 2); panel.append(h4, pre); surface.append(panel); return surface;
       }
 
       function temperatureCell(value) {
@@ -949,7 +1112,6 @@
           if (next) state.tableExpanded.add(model.key); else state.tableExpanded.delete(model.key);
         };
         const chevron = tr.querySelector(".row-chevron"); if (chevron) { chevron.setAttribute("role", "button"); chevron.tabIndex = 0; chevron.addEventListener("click", toggle); chevron.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } }); }
-        const button = tr.querySelector(".row-detail-button"); if (button) button.addEventListener("click", toggle);
       }
 
       function groupedTablePanel(title, count, headers, groups, kind = "") {
@@ -997,12 +1159,6 @@
       function syncGroupingButtons() {
         document.querySelector("#grouped").classList.toggle("active", state.grouped);
         document.querySelector("#list").classList.toggle("active", !state.grouped);
-      }
-
-      function resourceDetailCell(resource) {
-        const td = document.createElement("td"); const details = document.createElement("details"); const summary = document.createElement("summary"); summary.textContent = "View";
-        const pre = document.createElement("pre"); pre.textContent = JSON.stringify({ labels: resource.labels || {}, attributes: resource.attributes || {}, metrics: resource.metrics || {} }, null, 2);
-        details.append(summary, pre); td.append(details); return td;
       }
 
       function shortImage(image) {
@@ -1347,8 +1503,9 @@
         const item = document.createElement(tag); if (className) item.className = className; return item;
       }
 
-      async function requestJSON(url) {
-        const response = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+      async function requestJSON(url, options = {}) {
+        const headers = { Accept: "application/json", ...(options.body ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}) };
+        const response = await fetch(url, { ...options, credentials: "same-origin", headers, body: options.body ? JSON.stringify(options.body) : undefined });
         const body = await response.json().catch(() => ({}));
         if (!response.ok) { const error = new Error(body.error || `HTTP ${response.status}`); error.status = response.status; throw error; }
         return body;
