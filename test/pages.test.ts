@@ -23,6 +23,7 @@ describe("provider workspaces", () => {
     }
     expect(page).toContain("Physical Disks & SMART");
     expect(page).toContain("ZFS Pools");
+    expect(page).not.toContain('["Node", "System", "Version", "CPU", "Sockets", "Cores", "State", "Details"]');
   });
 
   it("surfaces derived provider and resource health", () => {
@@ -41,5 +42,18 @@ describe("provider workspaces", () => {
     expect(page).toContain("UUID / Index");
     expect(page).toContain("暂无 NVIDIA GPU 快照。");
     expect(page).toContain("未发现 GPU");
+    expect(page).not.toContain('["Model", "Host", "UUID / Index", "Driver", "Utilization", "Memory", "Temp", "Power", "Details"]');
+  });
+
+  it("uses row chevrons for WSL and Slurm details", () => {
+    expect(page).toContain('`wsl:${snapshot.source_client_uuid}:${resource.id}`');
+    expect(page).toContain('`slurm:${snapshot.source_client_uuid}:${resource.id}`');
+    expect(page).toContain("hostNameCell(resource.name || resource.id, resource.status)");
+    expect(page).not.toContain('["Distribution", "Version", "Parent", "State", "Stable GUID", "Default UID", "Details"]');
+  });
+
+  it("keeps Docker Overview and Containers behavior distinct", () => {
+    expect(page).toContain('dockerSnapshots.length && state.view === "overview"');
+    expect(page).not.toContain('state.view === "overview" || state.view === "containers"');
   });
 });

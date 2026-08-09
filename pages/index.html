@@ -368,7 +368,7 @@
         const overview = document.querySelector("#overview");
         document.querySelector(".secondary-nav").classList.toggle("hidden", state.providerView !== "docker");
         document.querySelector(".toolbar").classList.toggle("hidden", state.providerView !== "docker");
-        if (dockerSnapshots.length && (state.view === "overview" || state.view === "containers")) {
+        if (dockerSnapshots.length && state.view === "overview") {
           overview.className = "overview pulse-overview";
           overview.replaceChildren(dockerHostsTable(dockerSnapshots));
         } else if (state.providerView === "docker" && !dockerSnapshots.length && state.overview) {
@@ -464,11 +464,11 @@
           if (pools.length) poolGroups.push({ host: site, rows: pools });
         }
         const root = element("div", "pulse-workspace");
-        root.append(pulseTablePanel("Proxmox Nodes", nodes.length, ["Node", "System", "Version", "CPU", "Sockets", "Cores", "State", "Details"], nodes, "proxmox-nodes"));
-        root.append(groupedTablePanel("VM & LXC", guestGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Guest", "Type", "VMID", "System", "CPU", "Memory", "State", "Details"], guestGroups, "proxmox-guests"));
-        root.append(groupedTablePanel("Storage", storageGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Storage", "Type", "Content", "Capacity", "Scope", "State", "Details"], storageGroups, "proxmox-storage"));
-        root.append(groupedTablePanel("Physical Disks & SMART", diskGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Disk", "Device", "Model / Serial", "Media", "Size", "Used by", "Wear", "SMART", "Details"], diskGroups, "proxmox-disks"));
-        root.append(groupedTablePanel("ZFS Pools", poolGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Pool", "Capacity", "Fragmentation", "Dedup", "Health", "Details"], poolGroups, "proxmox-zfs"));
+        root.append(pulseTablePanel("Proxmox Nodes", nodes.length, ["Node", "System", "Version", "CPU", "Sockets", "Cores", "State"], nodes, "proxmox-nodes"));
+        root.append(groupedTablePanel("VM & LXC", guestGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Guest", "Type", "VMID", "System", "CPU", "Memory", "State"], guestGroups, "proxmox-guests"));
+        root.append(groupedTablePanel("Storage", storageGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Storage", "Type", "Content", "Capacity", "Scope", "State"], storageGroups, "proxmox-storage"));
+        root.append(groupedTablePanel("Physical Disks & SMART", diskGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Disk", "Device", "Model / Serial", "Media", "Size", "Used by", "Wear", "SMART"], diskGroups, "proxmox-disks"));
+        root.append(groupedTablePanel("ZFS Pools", poolGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Pool", "Capacity", "Fragmentation", "Dedup", "Health"], poolGroups, "proxmox-zfs"));
         return root;
       }
 
@@ -486,46 +486,49 @@
             textCell(attrs.driver_version || "—"), metricBarCell(metrics["utilization.percent"]),
             usageBarCell(metrics["memory.used_bytes"], metrics["memory.total_bytes"]),
             temperatureCell(metrics["temperature.celsius"]),
-            textCell(formatWatts(powerDraw), Number(powerLimit) > 0 ? `/ ${formatWatts(powerLimit)}` : ""),
-            detailButtonCell()
+            textCell(formatWatts(powerDraw), Number(powerLimit) > 0 ? `/ ${formatWatts(powerLimit)}` : "")
           ], genericResourceDetailPanel(resource), `nvidia:${snapshot.source_client_uuid}:${resource.id}`));
         }
         if (!rows.length) return emptyState("已收到 NVIDIA Provider 快照，但未发现 GPU。");
         rows.sort((a, b) => a.cells[1].textContent.localeCompare(b.cells[1].textContent) ||
           a.cells[2].textContent.localeCompare(b.cells[2].textContent));
         return pulseTablePanel("NVIDIA GPUs", rows.length,
-          ["Model", "Host", "UUID / Index", "Driver", "Utilization", "Memory", "Temp", "Power", "Details"], rows, "nvidia-gpus");
+          ["Model", "Host", "UUID / Index", "Driver", "Utilization", "Memory", "Temp", "Power"], rows, "nvidia-gpus");
       }
 
       function wslWorkspace(snapshots) {
         const rows = [];
         for (const snapshot of snapshots) for (const resource of snapshot.resources || []) {
           if (resource.type !== "windows.wsl") continue; const attrs = resource.attributes || {};
-          rows.push([statusNameCell(resource.name || resource.id, resource.status), textCell(`WSL ${attrs.wsl_version || "—"}`),
+          rows.push(expandableRow([hostNameCell(resource.name || resource.id, resource.status), textCell(`WSL ${attrs.wsl_version || "—"}`),
             textCell(externalParentLabel(snapshot, resource)), statusCell(resource.status), textCell(attrs.distribution_guid || resource.id),
-            numberCell(attrs.default_uid ?? "—"), resourceDetailCell(resource)]);
+            numberCell(attrs.default_uid ?? "—")], genericResourceDetailPanel(resource),
+            `wsl:${snapshot.source_client_uuid}:${resource.id}`));
         }
-        return pulseTablePanel("WSL Distributions", rows.length, ["Distribution", "Version", "Parent", "State", "Stable GUID", "Default UID", "Details"], rows, "wsl-distributions");
+        return pulseTablePanel("WSL Distributions", rows.length, ["Distribution", "Version", "Parent", "State", "Stable GUID", "Default UID"], rows, "wsl-distributions");
       }
 
       function slurmWorkspace(snapshots) {
         const clusters = []; const partitions = []; const jobs = [];
         for (const snapshot of snapshots) for (const resource of snapshot.resources || []) {
           const attrs = resource.attributes || {}; const metrics = resource.metrics || {};
-          if (resource.type === "slurm.cluster") clusters.push([statusNameCell(resource.name || resource.id, resource.status), statusCell(resource.status),
+          const key = `slurm:${snapshot.source_client_uuid}:${resource.id}`;
+          if (resource.type === "slurm.cluster") clusters.push(expandableRow([hostNameCell(resource.name || resource.id, resource.status), statusCell(resource.status),
             textCell(externalParentLabel(snapshot, resource)),
             textCell(attrs.controller_up ? "active" : "inactive"), textCell(attrs.node_daemon_up ? "active" : "inactive"),
             numberCell(metrics["jobs.running"] ?? 0), numberCell(metrics["jobs.pending"] ?? 0),
-            textCell(`${metrics["gpus.allocated"] ?? 0} / ${metrics["gpus.configured"] ?? 0}`), resourceDetailCell(resource)]);
-          if (resource.type === "slurm.partition") partitions.push([statusNameCell(resource.name || resource.id, resource.status),
-            textCell(attrs.availability || "—"), numberCell(attrs.nodes ?? 0), textCell(attrs.cpu_allocation || "—"), textCell(attrs.gres || "—"), statusCell(resource.status), resourceDetailCell(resource)]);
-          if (resource.type === "slurm.job") jobs.push([statusNameCell(resource.name || resource.id, resource.status), textCell(attrs.user || "—"),
-            textCell(attrs.partition || "—"), statusCell(resource.status), textCell(attrs.elapsed || "—"), numberCell(attrs.nodes ?? 0), textCell(attrs.gres || "—"), textCell(attrs.reason || "—"), resourceDetailCell(resource)]);
+            textCell(`${metrics["gpus.allocated"] ?? 0} / ${metrics["gpus.configured"] ?? 0}`)], genericResourceDetailPanel(resource), key));
+          if (resource.type === "slurm.partition") partitions.push(expandableRow([hostNameCell(resource.name || resource.id, resource.status),
+            textCell(attrs.availability || "—"), numberCell(attrs.nodes ?? 0), textCell(attrs.cpu_allocation || "—"), textCell(attrs.gres || "—"), statusCell(resource.status)],
+            genericResourceDetailPanel(resource), key));
+          if (resource.type === "slurm.job") jobs.push(expandableRow([hostNameCell(resource.name || resource.id, resource.status), textCell(attrs.user || "—"),
+            textCell(attrs.partition || "—"), statusCell(resource.status), textCell(attrs.elapsed || "—"), numberCell(attrs.nodes ?? 0), textCell(attrs.gres || "—"), textCell(attrs.reason || "—")],
+            genericResourceDetailPanel(resource), key));
         }
         const root = element("div", "pulse-workspace");
-        root.append(pulseTablePanel("Slurm Cluster", clusters.length, ["Cluster", "State", "Parent", "Controller", "Node daemon", "Running", "Pending", "GPUs", "Details"], clusters, "slurm-cluster"));
-        root.append(pulseTablePanel("Partitions", partitions.length, ["Partition", "Availability", "Nodes", "CPU allocation", "GRES", "State", "Details"], partitions, "slurm-partitions"));
-        root.append(pulseTablePanel("Jobs", jobs.length, ["Job", "User", "Partition", "State", "Elapsed", "Nodes", "GRES", "Reason", "Details"], jobs, "slurm-jobs"));
+        root.append(pulseTablePanel("Slurm Cluster", clusters.length, ["Cluster", "State", "Parent", "Controller", "Node daemon", "Running", "Pending", "GPUs"], clusters, "slurm-cluster"));
+        root.append(pulseTablePanel("Partitions", partitions.length, ["Partition", "Availability", "Nodes", "CPU allocation", "GRES", "State"], partitions, "slurm-partitions"));
+        root.append(pulseTablePanel("Jobs", jobs.length, ["Job", "User", "Partition", "State", "Elapsed", "Nodes", "GRES", "Reason"], jobs, "slurm-jobs"));
         return root;
       }
 
@@ -809,7 +812,7 @@
 
       function expandableResourceRow(resource, cells, key) {
         return expandableRow([
-          hostNameCell(resource.name || resource.id, resource.status), ...cells, detailButtonCell()
+          hostNameCell(resource.name || resource.id, resource.status), ...cells
         ], genericResourceDetailPanel(resource), key);
       }
 

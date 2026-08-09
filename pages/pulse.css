@@ -1,5 +1,7 @@
 :root {
   color-scheme: light;
+  --pulse-page-width: min(97vw, 1560px);
+  --pulse-page-gutter: clamp(.75rem, 1.2vw, 1.5rem);
   --pulse-bg: #f1f5f9;
   --pulse-surface: #ffffff;
   --pulse-surface-alt: #f8fafc;
@@ -62,10 +64,10 @@ body {
 * { box-sizing: border-box; }
 
 main {
-  width: min(97vw, 1560px);
+  width: var(--pulse-page-width);
   max-width: none;
   margin: 0 auto;
-  padding: clamp(.75rem, 1.2vw, 1.25rem) clamp(.75rem, 1.2vw, 1.5rem) 1.75rem;
+  padding: clamp(.75rem, 1.2vw, 1.25rem) var(--pulse-page-gutter) 1.75rem;
 }
 
 .page-header {
@@ -285,7 +287,7 @@ footer { margin-top: 10px; color: var(--pulse-muted-soft); font-size: 9px; }
 /* Pulse application shell and dense infrastructure tables. */
 .app-header {
   position: relative;
-  width: min(97vw, 1560px);
+  width: calc(var(--pulse-page-width) - 2 * var(--pulse-page-gutter));
   height: 108px;
   margin: 0 auto;
   border-bottom: 1px solid var(--pulse-border);
