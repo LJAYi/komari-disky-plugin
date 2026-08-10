@@ -6,10 +6,12 @@ import {
   type PluginResponse,
 } from "@komari-monitor/plugin-sdk";
 import { SnapshotRegistry, SnapshotRejectedError } from "./registry";
+import { ResourceHistoryStore } from "./history";
 import { JsonFileSnapshotStore } from "./storage";
 import { LIMITS, parseSnapshotInput, ValidationError } from "./validation";
 
 let registry: SnapshotRegistry;
+let history: ResourceHistoryStore;
 const DISKY_ACTION_PREFIX = "# disky-action-v1 ";
 
 definePlugin({
@@ -19,10 +21,12 @@ definePlugin({
       container_memory_warning_percent: settings.container_memory_warning_percent,
       container_memory_critical_percent: settings.container_memory_critical_percent,
     });
+    history = new ResourceHistoryStore(__storageDir__);
 
     server.route("POST", "/api/disky/v1/snapshots", receiveSnapshot);
     server.route("GET", "/api/disky/v1/snapshots", listSnapshots);
     server.route("GET", "/api/disky/v1/client-status", clientStatus);
+    server.route("GET", "/api/disky/v1/history", resourceHistory);
     server.route("GET", "/api/disky/v1/health", healthSummary);
     server.route("GET", "/api/disky/v1/alerts", listAlerts);
     server.route("GET", "/api/disky/v1/actions", listActions);
@@ -65,6 +69,7 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
     const input = parseSnapshotInput(JSON.parse(request.body || "{}"));
     const defaultTTL = await configuredDefaultTTL();
     const result = registry.apply(clientUUID, input, defaultTTL);
+    if (result.status === "accepted") history.record(result.snapshot);
     const statusCode = result.status === "accepted" ? 201 : 200;
     const state = result.status === "accepted"
       ? {
@@ -99,6 +104,25 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
     console.error(`disky: snapshot ingest failed: ${errorMessage(error)}`);
     jsonResponse(response, { ok: false, error: "snapshot ingest failed" }, 500);
   }
+}
+
+function resourceHistory(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  const clientUUID = optionalIdentifierQuery(request.query.client_uuid);
+  const provider = optionalIdentifierQuery(request.query.provider);
+  const providerInstance = optionalIdentifierQuery(request.query.provider_instance);
+  const range = request.query.range || "1h";
+  const ranges: Record<string, number> = { "1h": 1, "12h": 12, "24h": 24, "7d": 168 };
+  if (!clientUUID || !provider || !providerInstance || !ranges[range]) {
+    jsonResponse(response, { ok: false, error: "invalid history query" }, 400);
+    return;
+  }
+  const since = new Date(Date.now() - ranges[range] * 60 * 60 * 1000);
+  jsonResponse(response, { ok: true, data: history.query(clientUUID, provider, providerInstance, since), range });
 }
 
 function listAlerts(request: PluginRequest, response: PluginResponse): void {

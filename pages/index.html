@@ -96,10 +96,11 @@
     <header class="app-header">
       <div class="brand"><span class="brand-mark"></span><strong>Disky</strong></div>
       <nav class="primary-nav" aria-label="资源类型">
-        <button class="active" type="button" data-provider-view="docker" aria-current="page">Docker</button>
+        <button class="active" type="button" data-provider-view="overview" aria-current="page">Overview</button>
         <button type="button" data-provider-view="proxmox">Proxmox</button>
-        <button type="button" data-provider-view="nvidia">GPU</button>
+        <button type="button" data-provider-view="docker">Docker</button>
         <button type="button" data-provider-view="windows_wsl">WSL</button>
+        <button type="button" data-provider-view="nvidia">GPU</button>
         <button type="button" data-provider-view="slurm">Slurm</button>
       </nav>
       <nav class="operations-nav" aria-label="运维功能">
@@ -112,7 +113,7 @@
     </header>
     <main>
       <section class="workspace">
-        <nav class="secondary-nav" aria-label="Docker 资源视图">
+        <nav class="secondary-nav hidden" aria-label="Docker 资源视图">
           <button class="active" type="button" data-disky-view="overview">Overview</button>
           <button type="button" data-disky-view="containers">Containers</button>
           <button type="button" data-disky-view="compose">Compose</button>
@@ -122,6 +123,27 @@
           <button type="button" data-disky-view="networks">Networks</button>
         </nav>
         <section id="health" class="health-summary hidden" aria-live="polite"></section>
+        <section id="infrastructure-toolbar" class="infrastructure-toolbar hidden" aria-label="Overview filters">
+          <input id="infrastructure-search" type="search" placeholder="Search nodes and workloads" aria-label="Search nodes and workloads">
+          <div class="infrastructure-filters">
+            <div class="status-filter" role="group" aria-label="Workload type">
+              <button class="active" type="button" data-infrastructure-type="all">All</button>
+              <button type="button" data-infrastructure-type="vm">VM</button>
+              <button type="button" data-infrastructure-type="lxc">LXC</button>
+              <button type="button" data-infrastructure-type="container">Container</button>
+              <button type="button" data-infrastructure-type="compose">Compose</button>
+              <button type="button" data-infrastructure-type="swarm">Swarm</button>
+              <button type="button" data-infrastructure-type="wsl">WSL</button>
+            </div>
+            <div class="status-filter infrastructure-status" role="group" aria-label="Health status">
+              <button class="active" type="button" data-infrastructure-status="all">All</button>
+              <button type="button" data-infrastructure-status="good"><span class="filter-dot good"></span>Healthy</button>
+              <button type="button" data-infrastructure-status="warn"><span class="filter-dot warn"></span>Attention</button>
+              <button type="button" data-infrastructure-status="bad"><span class="filter-dot bad"></span>Offline</button>
+            </div>
+          </div>
+          <div id="infrastructure-view-controls" class="infrastructure-view-controls"></div>
+        </section>
         <section class="overview" id="overview" aria-live="polite"></section>
 
         <section id="resources" class="hidden">
@@ -181,9 +203,30 @@
         summaries: [], offset: 0, total: 0, loading: false,
         clientNames: new Map(), clients: new Map(), expanded: new Map(),
         clientStatus: new Map(), fullSnapshots: new Map(), tableExpanded: new Set(),
-        view: "overview", providerView: "docker", operationView: "", operationTab: "overview",
+        view: "overview", providerView: "overview", operationView: "", operationTab: "overview",
+        infrastructureType: "all", infrastructureStatus: "all",
+        infrastructureGrouped: loadPreference("disky.infrastructure.grouped", true),
+        infrastructureDisplay: loadPreference("disky.infrastructure.display", "bars"),
+        infrastructureRange: loadPreference("disky.infrastructure.range", "1h"), infrastructureHistory: new Map(),
+        infrastructureFilterField: "", infrastructureFilterValue: "",
+        infrastructureColumns: new Set(loadPreference("disky.infrastructure.columns", ["type", "parent", "cpu", "memory", "disk", "network", "gpu", "uptime"])),
+        infrastructureSavedFilter: loadPreference("disky.infrastructure.saved-filter", null),
+        proxmoxSearch: "", proxmoxType: "all", proxmoxStatus: "all",
+        proxmoxFilterField: "", proxmoxFilterValue: "",
+        proxmoxGrouped: loadPreference("disky.proxmoxGrouped", true),
+        proxmoxDisplay: loadPreference("disky.proxmoxDisplay", "bars"), proxmoxRange: loadPreference("disky.proxmoxRange", "1h"), proxmoxHistory: new Map(),
+        proxmoxColumns: new Set(loadPreference("disky.proxmox.columns", ["type", "vmid", "system", "cpu", "memory", "disk", "network", "uptime", "state"])),
+        proxmoxSavedFilter: loadPreference("disky.proxmox.saved-filter", null),
         statusFilter: "all", grouped: true, alerts: [], actions: [], patrol: null, settings: null
       };
+
+      function loadPreference(key, fallback) {
+        try { const value = JSON.parse(localStorage.getItem(key)); return value ?? fallback; } catch { return fallback; }
+      }
+
+      function savePreference(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* embedded private mode */ }
+      }
       const overviewLabels = {
         clients: "设备", providers: "Provider", snapshots: "快照",
         resources: "资源", relationships: "关系", stale: "已过期"
@@ -192,6 +235,7 @@
       const warningStatuses = new Set(["paused", "pending", "preparing", "starting", "new", "unknown", "mixed", "degraded", "scaled_down", "updating"]);
 
       document.querySelector("#search").addEventListener("input", renderSummaries);
+      document.querySelector("#infrastructure-search").addEventListener("input", renderSummaries);
       document.querySelector("#provider").addEventListener("change", renderSummaries);
       document.querySelector("#show-stale").addEventListener("change", renderSummaries);
       document.querySelector("#refresh").addEventListener("click", () => refreshAll());
@@ -200,6 +244,16 @@
       document.querySelectorAll("[data-status-filter]").forEach((button) => button.addEventListener("click", () => {
         state.statusFilter = button.dataset.statusFilter;
         document.querySelectorAll("[data-status-filter]").forEach((item) => item.classList.toggle("active", item === button));
+        renderSummaries();
+      }));
+      document.querySelectorAll("[data-infrastructure-type]").forEach((button) => button.addEventListener("click", () => {
+        state.infrastructureType = button.dataset.infrastructureType;
+        document.querySelectorAll("[data-infrastructure-type]").forEach((item) => item.classList.toggle("active", item === button));
+        renderSummaries();
+      }));
+      document.querySelectorAll("[data-infrastructure-status]").forEach((button) => button.addEventListener("click", () => {
+        state.infrastructureStatus = button.dataset.infrastructureStatus;
+        document.querySelectorAll("[data-infrastructure-status]").forEach((item) => item.classList.toggle("active", item === button));
         renderSummaries();
       }));
       document.querySelector("#grouped").addEventListener("click", () => { state.grouped = true; syncGroupingButtons(); renderSummaries(); });
@@ -219,9 +273,15 @@
           if (active) item.setAttribute("aria-current", "page"); else item.removeAttribute("aria-current");
         });
         try {
-          const selected = state.summaries.filter((item) => item.provider === state.providerView && !item.stale);
+          const selected = state.summaries.filter((item) => providerSelected(item.provider) && !item.stale);
           await preloadSnapshots(selected);
           await preloadParentSnapshots(selected.map((item) => state.fullSnapshots.get(scopeKey(item))).filter(Boolean));
+          if (state.providerView === "proxmox" && state.proxmoxDisplay === "trends") {
+            await loadProxmoxHistory(selected.map((item) => state.fullSnapshots.get(scopeKey(item))).filter(Boolean));
+          }
+          if (state.providerView === "overview" && state.infrastructureDisplay === "trends") {
+            await loadInfrastructureHistory(selected.map((item) => state.fullSnapshots.get(scopeKey(item))).filter(Boolean));
+          }
         }
         catch (error) { showError(error); }
         renderSummaries();
@@ -337,7 +397,7 @@
           state.summaries.push(...result.data);
           state.offset += result.data.length;
           state.total = result.pagination.total;
-          const selected = result.data.filter((item) => item.provider === state.providerView);
+          const selected = result.data.filter((item) => providerSelected(item.provider));
           await preloadSnapshots(selected);
           await preloadParentSnapshots(selected.map((item) => state.fullSnapshots.get(scopeKey(item))).filter(Boolean));
           document.querySelector("#resources").classList.remove("hidden");
@@ -384,6 +444,12 @@
         return `${snapshot.source_client_uuid}\u0000${snapshot.provider}\u0000${snapshot.provider_instance}`;
       }
 
+      function providerSelected(provider) {
+        return state.providerView === "overview"
+          ? ["docker", "proxmox", "windows_wsl", "nvidia"].includes(provider)
+          : provider === state.providerView;
+      }
+
       function updateProviders() {
         const select = document.querySelector("#provider");
         const selected = select.value;
@@ -393,12 +459,12 @@
       }
 
       function renderSummaries() {
-        const needle = document.querySelector("#search").value.trim().toLowerCase();
+        const needle = state.providerView === "docker" ? document.querySelector("#search").value.trim().toLowerCase() : "";
         const provider = state.providerView;
-        const selectedProvider = document.querySelector("#provider").value;
-        const showStale = document.querySelector("#show-stale").checked;
+        const selectedProvider = state.providerView === "docker" ? document.querySelector("#provider").value : "";
+        const showStale = state.providerView === "docker" && document.querySelector("#show-stale").checked;
         const visible = state.summaries.filter((snapshot) => {
-          return (showStale || !snapshot.stale) && snapshot.provider === provider && (!selectedProvider || snapshot.provider === selectedProvider) && snapshotMatchesNeedle(snapshot, needle);
+          return (showStale || !snapshot.stale) && providerSelected(snapshot.provider) && (!selectedProvider || snapshot.provider === selectedProvider) && snapshotMatchesNeedle(snapshot, needle);
         }).sort((a, b) => Number(a.stale) - Number(b.stale) || Date.parse(b.received_at) - Date.parse(a.received_at));
         const container = document.querySelector("#snapshots");
         const fullSnapshots = visible.map((summary) => state.fullSnapshots.get(scopeKey(summary))).filter(Boolean);
@@ -406,7 +472,12 @@
         const overview = document.querySelector("#overview");
         document.querySelector(".secondary-nav").classList.toggle("hidden", state.providerView !== "docker");
         document.querySelector(".toolbar").classList.toggle("hidden", state.providerView !== "docker");
-        if (dockerSnapshots.length && state.view === "overview") {
+        document.querySelector("#infrastructure-toolbar").classList.toggle("hidden", state.providerView !== "overview");
+        if (state.providerView === "overview") renderInfrastructureControls();
+        if (state.providerView === "overview" && fullSnapshots.length) {
+          overview.className = "overview infrastructure-summary";
+          overview.replaceChildren(...infrastructureSummary(buildInfrastructureModel(fullSnapshots)));
+        } else if (dockerSnapshots.length && state.view === "overview") {
           overview.className = "overview pulse-overview";
           overview.replaceChildren(dockerHostsTable(dockerSnapshots));
         } else if (state.providerView === "docker" && !dockerSnapshots.length && state.overview) {
@@ -419,6 +490,7 @@
           overview.replaceChildren();
         }
         container.replaceChildren();
+        if (state.providerView === "overview" && fullSnapshots.length) container.append(infrastructureOverview(fullSnapshots));
         if (dockerSnapshots.length) container.append(dockerPulseWorkspace(dockerSnapshots, needle));
         if (state.providerView === "proxmox" && fullSnapshots.length) container.append(proxmoxWorkspace(fullSnapshots));
         if (state.providerView === "nvidia" && fullSnapshots.length) container.append(nvidiaWorkspace(fullSnapshots));
@@ -462,22 +534,425 @@
         return [metricCard(resources.length, "Resources")];
       }
 
+      function infrastructureSummary(model) {
+        const states = model.workloads.reduce((counts, workload) => {
+          counts[statusKind(workload.status)]++; return counts;
+        }, { good: 0, warn: 0, bad: 0 });
+        return [
+          metricCard(model.nodes.length, "Nodes"), metricCard(model.workloads.length, "Workloads"),
+          metricCard(model.sites.size, "Sites"), metricCard(states.good, "Healthy"),
+          metricCard(states.warn, "Attention"), metricCard(states.bad, "Offline")
+        ];
+      }
+
+      const INFRASTRUCTURE_COLUMNS = { type: "Type", parent: "Parent", cpu: "CPU", memory: "Memory", disk: "Disk", network: "Network", gpu: "GPU", uptime: "Uptime" };
+
+      function infrastructureVisibleColumns() { return Object.keys(INFRASTRUCTURE_COLUMNS).filter((column) => state.infrastructureColumns.has(column)); }
+
+      function renderInfrastructureControls() {
+        const root = document.querySelector("#infrastructure-view-controls"); if (!root) return; root.replaceChildren();
+        const advanced = element("label", "proxmox-advanced-filter"); const label = element("span"); label.textContent = "FILTER";
+        const select = document.createElement("select"); select.setAttribute("aria-label", "Overview filter field");
+        select.append(option("", "Add filter"), option("site", "Site"), option("parent", "Parent"), option("system", "System")); select.value = state.infrastructureFilterField;
+        select.addEventListener("change", () => { state.infrastructureFilterField = select.value; if (!select.value) state.infrastructureFilterValue = ""; renderSummaries(); }); advanced.append(label, select);
+        if (state.infrastructureFilterField) { const input = document.createElement("input"); input.type = "search"; input.placeholder = `Filter ${state.infrastructureFilterField}`; input.value = state.infrastructureFilterValue;
+          input.addEventListener("input", () => { state.infrastructureFilterValue = input.value.trim().toLowerCase(); renderSummaries(); }); advanced.append(input); }
+        root.append(advanced, infrastructureSavedControl(),
+          infrastructureSegment([[true, "Grouped"], [false, "List"]], "infrastructureGrouped"),
+          infrastructureSegment([["bars", "Bars"], ["trends", "Trends"]], "infrastructureDisplay"));
+        if (state.infrastructureDisplay === "trends") root.append(infrastructureSegment([["1h", "1h"], ["12h", "12h"], ["24h", "24h"], ["7d", "7d"]], "infrastructureRange"));
+        root.append(infrastructureColumnsControl());
+      }
+
+      function infrastructureSegment(items, field) {
+        const group = element("div", "view-toggle infrastructure-segment");
+        for (const [value, label] of items) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.classList.toggle("active", state[field] === value);
+          button.addEventListener("click", async () => { state[field] = value; savePreference(`disky.${field.replace("infrastructure", "infrastructure.").toLowerCase()}`, value);
+            if ((field === "infrastructureDisplay" && value === "trends") || field === "infrastructureRange") await loadInfrastructureHistory(currentInfrastructureSnapshots()); renderSummaries(); }); group.append(button); }
+        return group;
+      }
+
+      function currentInfrastructureSnapshots() { return state.summaries.filter((summary) => ["proxmox", "docker", "windows_wsl"].includes(summary.provider) && !summary.stale).map((summary) => state.fullSnapshots.get(scopeKey(summary))).filter(Boolean); }
+
+      function infrastructureHistoryKey(snapshot) { return `${scopeKey(snapshot)}\u0000${state.infrastructureRange}`; }
+
+      async function loadInfrastructureHistory(snapshots) {
+        await Promise.all(snapshots.filter((snapshot) => ["proxmox", "docker", "windows_wsl"].includes(snapshot.provider)).map(async (snapshot) => {
+          const key = infrastructureHistoryKey(snapshot); if (state.infrastructureHistory.has(key)) return;
+          const query = new URLSearchParams({ client_uuid: snapshot.source_client_uuid, provider: snapshot.provider, provider_instance: snapshot.provider_instance, range: state.infrastructureRange });
+          try { const result = await requestJSON(`/api/disky/v1/history?${query}`); state.infrastructureHistory.set(key, result.data || {}); }
+          catch (error) { if (error.status !== 401 && error.status !== 403) throw error; }
+        }));
+      }
+
+      function infrastructureSavedControl() {
+        const wrap = element("div", "proxmox-saved"); const save = document.createElement("button"); save.type = "button"; save.textContent = state.infrastructureSavedFilter ? "Update saved" : "Save filter";
+        save.addEventListener("click", () => { state.infrastructureSavedFilter = { search: document.querySelector("#infrastructure-search").value, type: state.infrastructureType, status: state.infrastructureStatus, field: state.infrastructureFilterField, value: state.infrastructureFilterValue }; savePreference("disky.infrastructure.saved-filter", state.infrastructureSavedFilter); renderSummaries(); }); wrap.append(save);
+        if (state.infrastructureSavedFilter) { const apply = document.createElement("button"); apply.type = "button"; apply.textContent = "Saved"; apply.addEventListener("click", () => {
+          const saved = state.infrastructureSavedFilter; document.querySelector("#infrastructure-search").value = saved.search || ""; state.infrastructureType = saved.type || "all"; state.infrastructureStatus = saved.status || "all"; state.infrastructureFilterField = saved.field || ""; state.infrastructureFilterValue = saved.value || "";
+          document.querySelectorAll("[data-infrastructure-type]").forEach((item) => item.classList.toggle("active", item.dataset.infrastructureType === state.infrastructureType)); document.querySelectorAll("[data-infrastructure-status]").forEach((item) => item.classList.toggle("active", item.dataset.infrastructureStatus === state.infrastructureStatus)); renderSummaries(); }); wrap.append(apply); }
+        return wrap;
+      }
+
+      function infrastructureColumnsControl() {
+        const details = element("details", "columns-control"); const summary = document.createElement("summary"); const hidden = Object.keys(INFRASTRUCTURE_COLUMNS).length - state.infrastructureColumns.size; summary.textContent = `Columns${hidden ? ` · ${hidden} hidden` : ""}`; details.append(summary);
+        const menu = element("div", "columns-menu"); const heading = element("div", "columns-heading"); const strong = document.createElement("strong"); strong.textContent = "Show columns"; const all = document.createElement("button"); all.type = "button"; all.textContent = "Show all"; all.addEventListener("click", () => { state.infrastructureColumns = new Set(Object.keys(INFRASTRUCTURE_COLUMNS)); savePreference("disky.infrastructure.columns", [...state.infrastructureColumns]); renderSummaries(); }); heading.append(strong, all); menu.append(heading);
+        for (const [key, text] of Object.entries(INFRASTRUCTURE_COLUMNS)) { const item = element("label", "column-option"); const input = document.createElement("input"); input.type = "checkbox"; input.checked = state.infrastructureColumns.has(key); input.addEventListener("change", () => { input.checked ? state.infrastructureColumns.add(key) : state.infrastructureColumns.delete(key); savePreference("disky.infrastructure.columns", [...state.infrastructureColumns]); renderSummaries(); }); item.append(input, document.createTextNode(text)); menu.append(item); }
+        details.append(menu); return details;
+      }
+
+      function buildInfrastructureModel(snapshots) {
+        const nodes = new Map(); const workloads = new Map(); const sites = new Set();
+        const gpuParents = new Map();
+        for (const snapshot of snapshots.filter((item) => item.provider === "nvidia")) {
+          for (const resource of snapshot.resources || []) {
+            if (resource.type !== "nvidia.gpu") continue;
+            const attrs = resource.attributes || {}; const parentID = attrs.parent_resource_id;
+            if (!parentID) continue;
+            const parentKey = `${snapshot.source_client_uuid}\u0000${attrs.parent_provider || ""}\u0000${attrs.parent_provider_instance || ""}\u0000${parentID}`;
+            gpuParents.set(parentKey, (gpuParents.get(parentKey) || 0) + 1);
+          }
+        }
+        for (const snapshot of snapshots) {
+          const site = providerInstanceLabel(snapshot.provider_instance); const resources = snapshot.resources || [];
+          if (snapshot.provider === "proxmox") {
+            const nodeResource = resources.find((item) => item.type === "proxmox.node");
+            const nodeName = state.clientNames.get(snapshot.source_client_uuid) || nodeResource?.name || site || snapshot.source_client_uuid;
+            const nodeSite = site || nodeResource?.name || nodeName; sites.add(nodeSite);
+            if (nodeResource) {
+              const attrs = nodeResource.attributes || {}; const metrics = infrastructureMetrics(nodeResource);
+              const guests = resources.filter((item) => item.type === "proxmox.qemu" || item.type === "proxmox.lxc").length;
+              nodes.set(`proxmox:${snapshot.source_client_uuid}:${snapshot.provider_instance}:${nodeResource.id}`, {
+                key: `overview-node:proxmox:${snapshot.source_client_uuid}:${nodeResource.id}`, name: nodeName,
+                kind: "proxmox", kindLabel: "Proxmox", site: nodeSite, status: nodeResource.status,
+                version: attrs.version || "—", uptime: metrics.uptime, ...metrics, workloadCount: guests,
+                detail: genericResourceDetailPanel(nodeResource), historyRef: { snapshot, resourceIds: [nodeResource.id] }
+              });
+            }
+            for (const resource of resources.filter((item) => item.type === "proxmox.qemu" || item.type === "proxmox.lxc")) {
+              const attrs = resource.attributes || {}; const metrics = infrastructureMetrics(resource);
+              const kind = resource.type === "proxmox.qemu" ? "vm" : "lxc";
+              const gpuKey = `${snapshot.source_client_uuid}\u0000proxmox\u0000${snapshot.provider_instance}\u0000${resource.id}`;
+              workloads.set(`proxmox:${snapshot.source_client_uuid}:${snapshot.provider_instance}:${resource.id}`, {
+                key: `overview-workload:proxmox:${snapshot.source_client_uuid}:${resource.id}`,
+                name: resource.name || resource.id, kind, kindLabel: kind === "vm" ? "VM" : "LXC",
+                site: nodeSite, parent: nodeName, status: resource.status, ...metrics,
+                gpuCount: gpuParents.get(gpuKey) || 0, system: attrs.os || attrs.ostype || "—",
+                detail: genericResourceDetailPanel(resource), historyRef: { snapshot, resourceIds: [resource.id] }
+              });
+            }
+          }
+          if (snapshot.provider === "docker") {
+            const engine = resources.find((item) => item.type === "docker.engine");
+            if (!engine) continue;
+            const attrs = engine.attributes || {}; const latest = state.clientStatus.get(snapshot.source_client_uuid) || {};
+            const host = state.clientNames.get(snapshot.source_client_uuid) || engine.name || snapshot.source_client_uuid;
+            const dockerSite = meaningfulSite(snapshot.provider_instance, host); sites.add(dockerSite);
+            const context = orchestrationContext(snapshot);
+            const byID = new Map(resources.map((resource) => [resource.id, resource]));
+            const outgoing = relationshipMap(snapshot.relationships || [], "source");
+            const stackedServices = new Set(resources.filter((resource) => resource.type === "docker.swarm.stack")
+              .flatMap((stack) => relatedTargets(stack.id, outgoing, byID, "contains", "docker.swarm.service")).map((service) => service.id));
+            const logicalResources = resources.filter((resource) => resource.type === "docker.compose.project" || resource.type === "docker.swarm.stack" ||
+              (resource.type === "docker.swarm.service" && !stackedServices.has(resource.id)) ||
+              (resource.type === "docker.container" && !context.compose.has(resource.id) && !context.swarm.has(resource.id)));
+            const logicalCount = logicalResources.length;
+            nodes.set(`docker:${snapshot.source_client_uuid}:${snapshot.provider_instance}:${engine.id}`, {
+              key: `overview-node:docker:${snapshot.source_client_uuid}:${engine.id}`, name: host,
+              kind: "docker", kindLabel: "Docker", site: dockerSite, status: engine.status,
+              version: attrs.server_version || "—", cpu: numberOrNull(latest.cpu), memoryUsed: numberOrNull(latest.ram),
+              memoryTotal: numberOrNull(latest.ram_total), diskUsed: numberOrNull(latest.disk), diskTotal: numberOrNull(latest.disk_total),
+              uptime: numberOrNull(latest.uptime), workloadCount: logicalCount,
+              detail: hostDetailPanel(snapshot, engine, state.clients.get(snapshot.source_client_uuid) || {}, latest), historyRef: { snapshot, resourceIds: [engine.id] }
+            });
+            for (const resource of logicalResources) {
+              let kind = "";
+              if (resource.type === "docker.compose.project") kind = "compose";
+              if (resource.type === "docker.swarm.stack" || resource.type === "docker.swarm.service") kind = "swarm";
+              if (resource.type === "docker.container" && !context.compose.has(resource.id) && !context.swarm.has(resource.id)) kind = "container";
+              if (!kind) continue;
+              const metricSources = resourceMetricSources(snapshot, resource); const metrics = infrastructureMetrics(metricSources);
+              const childServices = orchestrationChildServices(snapshot, resource);
+              const contextLabel = resource.type === "docker.compose.project" ? `${childServices.length} services`
+                : resource.type === "docker.swarm.stack" ? `${childServices.length} services`
+                : resource.type === "docker.swarm.service" ? "Standalone service" : "Standalone";
+              const kindLabel = resource.type === "docker.compose.project" ? "Compose"
+                : resource.type === "docker.swarm.stack" || resource.type === "docker.swarm.service" ? "Swarm" : "Container";
+              const detail = resource.type === "docker.compose.project" || resource.type === "docker.swarm.stack"
+                ? orchestrationGroupDetailPanel(snapshot, resource)
+                : resource.type === "docker.container"
+                  ? containerDetailPanel(resource, { host, runtime: "docker", compose: null, swarm: null })
+                  : genericResourceDetailPanel(resource);
+              const children = resource.type === "docker.compose.project" || resource.type === "docker.swarm.stack"
+                ? orchestrationContainerWorkloads(snapshot, resource) : [];
+              workloads.set(`docker:${snapshot.source_client_uuid}:${snapshot.provider_instance}:${resource.id}`, {
+                key: `overview-workload:docker:${snapshot.source_client_uuid}:${resource.id}`, name: resource.name || resource.id,
+                kind, kindLabel,
+                site: dockerSite, parent: host, status: resource.attributes?.health || resource.status, ...metrics,
+                gpuCount: 0, system: contextLabel,
+                searchText: childServices.map((service) => service.name || service.id).join(" "), detail, children,
+                historyRef: { snapshot, resourceIds: metricSources.map((item) => item.id) }
+              });
+            }
+          }
+          if (snapshot.provider === "windows_wsl") {
+            for (const resource of resources.filter((item) => item.type === "windows.wsl")) {
+              const attrs = resource.attributes || {}; const parent = externalParentLabel(snapshot, resource);
+              const wslSite = providerInstanceLabel(attrs.parent_provider_instance || snapshot.provider_instance) || parent; sites.add(wslSite);
+              workloads.set(`wsl:${snapshot.source_client_uuid}:${snapshot.provider_instance}:${resource.id}`, {
+                key: `overview-workload:wsl:${snapshot.source_client_uuid}:${resource.id}`, name: resource.name || resource.id,
+                kind: "wsl", kindLabel: "WSL", site: wslSite, parent, status: resource.status,
+                ...infrastructureMetrics([resource]), gpuCount: 0, system: `WSL ${attrs.wsl_version || "—"}`,
+                detail: genericResourceDetailPanel(resource), historyRef: { snapshot, resourceIds: [resource.id] }
+              });
+            }
+          }
+        }
+        return { nodes: [...nodes.values()], workloads: [...workloads.values()], sites };
+      }
+
+      function meaningfulSite(instance, fallback) {
+        const site = providerInstanceLabel(instance);
+        return /^(local|remote|default|unknown site)$/i.test(site) ? fallback : site;
+      }
+
+      function resourceMetricSources(snapshot, resource) {
+        const resources = new Map((snapshot.resources || []).map((item) => [item.id, item]));
+        const outgoing = relationshipMap(snapshot.relationships || [], "source");
+        if (resource.type === "docker.compose.project") {
+          const services = relatedTargets(resource.id, outgoing, resources, "contains", "docker.compose.service");
+          return services.flatMap((service) => relatedTargets(service.id, outgoing, resources, "instance", "docker.container"));
+        }
+        if (resource.type === "docker.compose.service") {
+          return relatedTargets(resource.id, outgoing, resources, "instance", "docker.container");
+        }
+        if (resource.type === "docker.swarm.stack") {
+          const services = relatedTargets(resource.id, outgoing, resources, "contains", "docker.swarm.service");
+          return services.flatMap((service) => {
+            const tasks = relatedTargets(service.id, outgoing, resources, "owns", "docker.swarm.task");
+            return tasks.flatMap((task) => relatedTargets(task.id, outgoing, resources, "realized_by", "docker.container"));
+          });
+        }
+        if (resource.type !== "docker.swarm.service") return [resource];
+        const tasks = relatedTargets(resource.id, outgoing, resources, "owns", "docker.swarm.task");
+        return tasks.flatMap((task) => relatedTargets(task.id, outgoing, resources, "realized_by", "docker.container"));
+      }
+
+      function orchestrationChildServices(snapshot, resource) {
+        const resources = new Map((snapshot.resources || []).map((item) => [item.id, item]));
+        const outgoing = relationshipMap(snapshot.relationships || [], "source");
+        if (resource.type === "docker.compose.project") return relatedTargets(resource.id, outgoing, resources, "contains", "docker.compose.service");
+        if (resource.type === "docker.swarm.stack") return relatedTargets(resource.id, outgoing, resources, "contains", "docker.swarm.service");
+        return [];
+      }
+
+      function orchestrationGroupContainers(snapshot, resource) {
+        const resources = new Map((snapshot.resources || []).map((item) => [item.id, item]));
+        const outgoing = relationshipMap(snapshot.relationships || [], "source");
+        const entries = [];
+        for (const service of orchestrationChildServices(snapshot, resource)) {
+          if (resource.type === "docker.compose.project") {
+            for (const container of relatedTargets(service.id, outgoing, resources, "instance", "docker.container")) {
+              entries.push({ service, container, task: null });
+            }
+            continue;
+          }
+          for (const task of relatedTargets(service.id, outgoing, resources, "owns", "docker.swarm.task")) {
+            for (const container of relatedTargets(task.id, outgoing, resources, "realized_by", "docker.container")) {
+              entries.push({ service, container, task });
+            }
+          }
+        }
+        return [...new Map(entries.map((entry) => [entry.container.id, entry])).values()];
+      }
+
+      function orchestrationGroupDetailPanel(snapshot, resource) {
+        const services = orchestrationChildServices(snapshot, resource);
+        const containers = orchestrationGroupContainers(snapshot, resource);
+        const kind = resource.type === "docker.compose.project" ? "Compose Project" : "Swarm Stack";
+        const attrs = resource.attributes || {}; const metrics = infrastructureMetrics(resourceMetricSources(snapshot, resource));
+        const surface = detailSurface([
+          ["Identity", [["Resource ID", resource.id], ["Type", kind], ["State", resource.status]]],
+          ["Summary", [["Services", services.length], ["Grouping", attrs.grouping_method || (resource.type === "docker.compose.project" ? "Compose project label" : "Stack label")],
+            ["Containers", containers.length], ["Uptime", formatDuration(metrics.uptime)],
+            ["CPU", metrics.cpu === null ? "—" : `${metrics.cpu.toFixed(1)}%`], ["Memory", metrics.memoryUsed === null ? "—" : `${formatBytes(metrics.memoryUsed)} / ${formatBytes(metrics.memoryTotal)}`]]]
+        ]);
+        surface.classList.add("orchestration-summary");
+        return surface;
+      }
+
+      function orchestrationContainerWorkloads(snapshot, group) {
+        return orchestrationGroupContainers(snapshot, group).map(({ service, container, task }) => {
+          const attrs = container.attributes || {}; const metrics = infrastructureMetrics(container);
+          const context = {
+            host: state.clientNames.get(snapshot.source_client_uuid) || snapshot.source_client_uuid,
+            runtime: "docker",
+            compose: group.type === "docker.compose.project" ? { project: group.name || group.id, service: service.name || service.id } : null,
+            swarm: group.type === "docker.swarm.stack" ? { stack: group.name || group.id, service: service.name || service.id } : null
+          };
+          return {
+            key: `orchestration-container:${snapshot.source_client_uuid}:${group.id}:${container.id}`,
+            name: container.name || container.id, kindLabel: "Container",
+            system: service.name || service.id, parent: shortImage(attrs.image || container.labels?.image || "—"),
+            status: container.attributes?.health || container.status, ...metrics,
+            gpuCount: 0, detail: containerDetailPanel(container, context), rowClass: "nested-workload-row",
+            historyRef: { snapshot, resourceIds: [container.id] }
+          };
+        });
+      }
+
+      function resourceUptimeSeconds(resource) {
+        const direct = firstNumber(resource?.metrics?.["uptime.seconds"], resource?.attributes?.uptime_seconds);
+        if (direct !== null) return direct;
+        const startedAt = Date.parse(resource?.attributes?.started_at || "");
+        return Number.isFinite(startedAt) && statusKind(resource?.status) === "good" ? Math.max(0, (Date.now() - startedAt) / 1000) : null;
+      }
+
+      function infrastructureMetrics(resources) {
+        const values = Array.isArray(resources) ? resources : [resources];
+        const metric = (key, aggregation = "sum") => {
+          const present = values.map((resource) => numberOrNull(resource?.metrics?.[key])).filter((value) => value !== null);
+          if (!present.length) return null;
+          return aggregation === "max" ? Math.max(...present) : present.reduce((sum, value) => sum + value, 0);
+        };
+        const firstAttrs = values[0]?.attributes || {};
+        const derivedUptimes = values.map(resourceUptimeSeconds).filter((value) => value !== null);
+        let cpu = metric("cpu.percent");
+        const cpuRatio = metric("cpu.ratio");
+        if (cpu === null && cpuRatio !== null) cpu = cpuRatio * 100;
+        const diskUsedValue = firstNumber(metric("disk.used_bytes"), metric("storage.used_bytes"));
+        const qemuDiskIsUntrusted = values.some((resource) => resource?.type === "proxmox.qemu") &&
+          diskUsedValue === 0 && !String(firstAttrs.disk_source || "").startsWith("qga_");
+        return {
+          cpu,
+          memoryUsed: firstNumber(metric("memory.used_bytes"), metric("memory.usage_bytes")),
+          memoryTotal: firstNumber(metric("memory.total_bytes", "max"), metric("memory.limit_bytes", "max"), firstAttrs.max_memory_bytes, firstAttrs.memory_bytes),
+          diskUsed: qemuDiskIsUntrusted ? null : diskUsedValue,
+          diskTotal: firstNumber(metric("disk.total_bytes", "max"), metric("storage.total_bytes", "max"), firstAttrs.max_disk_bytes),
+          blockRead: metric("block.read_bytes"), blockWrite: metric("block.write_bytes"),
+          networkRx: firstNumber(metric("network.rx_bytes"), metric("network.receive_bytes")),
+          networkTx: firstNumber(metric("network.tx_bytes"), metric("network.transmit_bytes")),
+          uptime: firstNumber(metric("uptime.seconds", "max"), derivedUptimes.length ? Math.min(...derivedUptimes) : null, firstAttrs.uptime_seconds)
+        };
+      }
+
+      function numberOrNull(value) { if (value === null || value === undefined || value === "") return null; const numeric = Number(value); return Number.isFinite(numeric) ? numeric : null; }
+      function firstNumber(...values) { for (const value of values) { const numeric = numberOrNull(value); if (numeric !== null) return numeric; } return null; }
+
+      function infrastructureOverview(snapshots) {
+        const model = buildInfrastructureModel(snapshots); const needle = document.querySelector("#infrastructure-search").value.trim().toLowerCase();
+        const matches = (item) => (!needle || [item.name, item.kindLabel, item.site, item.parent, item.system, item.searchText, item.detail?.textContent].join(" ").toLowerCase().includes(needle)) &&
+          (state.infrastructureStatus === "all" || statusKind(item.status) === state.infrastructureStatus) &&
+          (!state.infrastructureFilterField || !state.infrastructureFilterValue || String(item[state.infrastructureFilterField] || "").toLowerCase().includes(state.infrastructureFilterValue));
+        const nodes = model.nodes.filter(matches).sort(infrastructureSort);
+        const workloads = model.workloads.filter((item) => matches(item) && (state.infrastructureType === "all" || item.kind === state.infrastructureType)).sort(infrastructureSort);
+        const workloadGroups = groupInfrastructureRows(workloads, infrastructureWorkloadRow);
+        const root = element("div", "pulse-workspace infrastructure-workspace");
+        root.append(pulseTablePanel("Nodes", nodes.length,
+          ["Node", "Type", "Site", "CPU", "Memory", "Disk", "Uptime", "Workloads"], nodes.map(infrastructureNodeRow), "infrastructure-nodes"));
+        const headers = ["Workload", ...infrastructureVisibleColumns().map((column) => INFRASTRUCTURE_COLUMNS[column])];
+        root.append(state.infrastructureGrouped ? groupedTablePanel("Workloads", workloads.length, headers, workloadGroups, "infrastructure-workloads")
+          : pulseTablePanel("Workloads", workloads.length, headers, workloadGroups.flatMap((group) => group.rows), "infrastructure-workloads"));
+        return root;
+      }
+
+      function infrastructureSort(a, b) { return a.site.localeCompare(b.site) || a.name.localeCompare(b.name); }
+
+      function groupInfrastructureRows(items, rowBuilder) {
+        const groups = new Map();
+        for (const item of items) { if (!groups.has(item.site)) groups.set(item.site, []); groups.get(item.site).push(rowBuilder(item)); }
+        return [...groups.entries()].map(([host, rows]) => ({ host, rows }));
+      }
+
+      function infrastructureNodeRow(node) {
+        return expandableRow([hostNameCell(node.name, node.status), textCell(node.kindLabel), textCell(node.site),
+          infrastructureMetricCell(node, "cpu"), infrastructureMetricCell(node, "memory"), infrastructureMetricCell(node, "disk"),
+          textCell(formatDuration(node.uptime)), textCell(node.workloadCount)], node.detail, node.key);
+      }
+
+      function infrastructureWorkloadRow(workload) {
+        const cells = [hostNameCell(workload.name, workload.status)];
+        for (const column of infrastructureVisibleColumns()) cells.push(infrastructureWorkloadCell(workload, column));
+        const row = expandableRow(cells, workload.detail, workload.key);
+        row.children = (workload.children || []).map(infrastructureWorkloadRow);
+        row.className = workload.rowClass || "";
+        return row;
+      }
+
+      function infrastructureWorkloadCell(workload, column) {
+        if (column === "type") return textCell(workload.kindLabel, workload.system);
+        if (column === "parent") return textCell(workload.parent);
+        if (["cpu", "memory", "disk", "network"].includes(column)) return infrastructureMetricCell(workload, column);
+        if (column === "gpu") return textCell(workload.gpuCount || "—");
+        return textCell(formatDuration(workload.uptime));
+      }
+
+      function infrastructureMetricCell(item, metric) {
+        if (state.infrastructureDisplay === "trends") return infrastructureTrendCell(item, metric);
+        if (metric === "cpu") return metricBarCell(item.cpu, 100, "percent");
+        if (metric === "memory") return usageBarCell(item.memoryUsed, item.memoryTotal);
+        if (metric === "disk") return item.diskUsed !== null && item.diskTotal !== null ? usageBarCell(item.diskUsed, item.diskTotal)
+          : textCell(item.blockRead === null && item.blockWrite === null ? "—" : `R ${formatBytes(item.blockRead)} / W ${formatBytes(item.blockWrite)}`);
+        return textCell(item.networkRx === null && item.networkTx === null ? "—" : `RX ${formatBytes(item.networkRx)} / TX ${formatBytes(item.networkTx)}`);
+      }
+
+      function infrastructureTrendCell(item, metric) {
+        const samples = mergeTrendSample(infrastructureHistorySamples(item), infrastructureCurrentSample(item)); const td = document.createElement("td"); const wrap = element("div", "trend-cell");
+        const canvas = document.createElement("canvas"); canvas.setAttribute("aria-label", `${metric} trend`);
+        const values = proxmoxTrendValues(samples, metric); const current = values.at(-1); const label = element("span", "trend-label");
+        label.textContent = current === undefined ? "—" : metric === "network" ? `${formatBytes(current)}/s` : `${current.toFixed(current < 10 ? 1 : 0)}%`;
+        wrap.append(canvas, label); td.append(wrap); requestAnimationFrame(() => drawTrend(canvas, values, metric === "cpu" ? "#8b5cf6" : metric === "memory" ? "#f59e0b" : "#10b981", metric === "network" ? {} : { minimum: 0, maximum: 100 })); return td;
+      }
+
+      function infrastructureCurrentSample(item) {
+        const collectedAt = item.historyRef?.snapshot?.collected_at; if (!Number.isFinite(Date.parse(collectedAt || ""))) return null;
+        const metrics = {};
+        if (item.cpu !== null && item.cpu !== undefined) metrics["cpu.percent"] = Number(item.cpu);
+        if (item.memoryUsed !== null && item.memoryUsed !== undefined) metrics["memory.used_bytes"] = Number(item.memoryUsed);
+        if (item.memoryTotal !== null && item.memoryTotal !== undefined) metrics["memory.total_bytes"] = Number(item.memoryTotal);
+        if (item.diskUsed !== null && item.diskUsed !== undefined) metrics["disk.used_bytes"] = Number(item.diskUsed);
+        if (item.diskTotal !== null && item.diskTotal !== undefined) metrics["disk.total_bytes"] = Number(item.diskTotal);
+        if (item.networkRx !== null && item.networkRx !== undefined) metrics["network.rx_bytes"] = Number(item.networkRx);
+        if (item.networkTx !== null && item.networkTx !== undefined) metrics["network.tx_bytes"] = Number(item.networkTx);
+        return { collected_at: collectedAt, metrics };
+      }
+
+      function infrastructureHistorySamples(item) {
+        const ref = item.historyRef; if (!ref) return [];
+        const history = state.infrastructureHistory.get(infrastructureHistoryKey(ref.snapshot)) || {}; const byTime = new Map();
+        for (const resourceID of ref.resourceIds || []) for (const sample of history[resourceID] || []) {
+          const metrics = sample.metrics || {}; const aggregate = byTime.get(sample.collected_at) || { collected_at: sample.collected_at, metrics: {} }; const target = aggregate.metrics;
+          for (const key of ["cpu.percent", "cpu.ratio", "memory.used_bytes", "disk.used_bytes", "network.rx_bytes", "network.tx_bytes", "block.read_bytes", "block.write_bytes"]) {
+            if (Number.isFinite(metrics[key])) target[key] = Number(target[key] || 0) + Number(metrics[key]);
+          }
+          for (const key of ["memory.total_bytes", "disk.total_bytes"]) if (Number.isFinite(metrics[key])) target[key] = Math.max(Number(target[key] || 0), Number(metrics[key]));
+          byTime.set(sample.collected_at, aggregate);
+        }
+        return [...byTime.values()].sort((left, right) => Date.parse(left.collected_at) - Date.parse(right.collected_at));
+      }
+
       function proxmoxWorkspace(snapshots) {
         const nodes = []; const guestGroups = []; const storageGroups = []; const diskGroups = []; const poolGroups = [];
+        const root = element("div", "pulse-workspace proxmox-workspace");
+        root.append(proxmoxToolbar(snapshots));
         for (const snapshot of snapshots) {
           const site = providerInstanceLabel(snapshot.provider_instance); const guests = []; const storage = []; const disks = []; const pools = [];
           for (const resource of snapshot.resources || []) {
           const attrs = resource.attributes || {};
           const key = `proxmox:${snapshot.source_client_uuid}:${resource.id}`;
-          if (resource.type === "proxmox.node") nodes.push(expandableResourceRow({ ...resource, name: site }, [
-            textCell(attrs.os || "Proxmox VE"), textCell(attrs.version || "—"), textCell(attrs.cpu_model || "—"),
-            numberCell(attrs.cpu_sockets ?? "—"), numberCell(attrs.cpu_cores ?? "—"), statusCell(resource.status)
-          ], key));
-          if (resource.type === "proxmox.qemu" || resource.type === "proxmox.lxc") guests.push(expandableResourceRow(resource, [
-            textCell(resource.type === "proxmox.qemu" ? "VM" : "LXC"), numberCell(attrs.vmid ?? "—"),
-            textCell(attrs.os || "—", attrs.architecture || ""), percentCell(resource.metrics?.["cpu.ratio"]),
-            bytesCell(resource.metrics?.["memory.used_bytes"], attrs.max_memory_bytes), statusCell(resource.status)
-          ], key));
+          if (resource.type === "proxmox.node") {
+            if (!proxmoxMatches(resource, site)) continue;
+            nodes.push(expandableRow([hostNameCell(site, resource.status), textCell(attrs.version || "—"),
+              proxmoxMetricCell(snapshot, resource, "cpu"), proxmoxMetricCell(snapshot, resource, "memory"),
+              proxmoxMetricCell(snapshot, resource, "disk"), textCell(attrs.cpu_model || "—"),
+              textCell(formatDuration(attrs.uptime_seconds)), statusCell(resource.status)], genericResourceDetailPanel(resource), key));
+          }
+          if (resource.type === "proxmox.qemu" || resource.type === "proxmox.lxc") {
+            if (!proxmoxMatches(resource, site)) continue;
+            const cells = [hostNameCell(resource.name || resource.id, resource.status)];
+            for (const column of proxmoxVisibleColumns()) cells.push(proxmoxGuestCell(column, snapshot, resource, site));
+            guests.push(expandableRow(cells, genericResourceDetailPanel(resource), key));
+          }
           if (resource.type === "proxmox.storage") storage.push(expandableResourceRow(resource, [
             textCell(attrs.storage_type || "—"), textCell(arrayText(attrs.content)),
             usageBarCell(resource.metrics?.["capacity.used_bytes"], resource.metrics?.["capacity.total_bytes"]),
@@ -501,13 +976,168 @@
           if (disks.length) diskGroups.push({ host: site, rows: disks });
           if (pools.length) poolGroups.push({ host: site, rows: pools });
         }
-        const root = element("div", "pulse-workspace");
-        root.append(pulseTablePanel("Proxmox Nodes", nodes.length, ["Node", "System", "Version", "CPU", "Sockets", "Cores", "State"], nodes, "proxmox-nodes"));
-        root.append(groupedTablePanel("VM & LXC", guestGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Guest", "Type", "VMID", "System", "CPU", "Memory", "State"], guestGroups, "proxmox-guests"));
+        root.append(pulseTablePanel("Proxmox Nodes", nodes.length, ["Node", "Version", "CPU", "Memory", "Disk", "Processor", "Uptime", "State"], nodes, "proxmox-nodes"));
+        const guestHeaders = ["Guest", ...proxmoxVisibleColumns().map((column) => PROXMOX_COLUMNS[column])];
+        const guestCount = guestGroups.reduce((sum, group) => sum + group.rows.length, 0);
+        root.append(state.proxmoxGrouped ? groupedTablePanel("VM & LXC", guestCount, guestHeaders, guestGroups, "proxmox-guests")
+          : pulseTablePanel("VM & LXC", guestCount, guestHeaders, guestGroups.flatMap((group) => group.rows), "proxmox-guests"));
         root.append(groupedTablePanel("Storage", storageGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Storage", "Type", "Content", "Capacity", "Scope", "State"], storageGroups, "proxmox-storage"));
         root.append(groupedTablePanel("Physical Disks & SMART", diskGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Disk", "Device", "Model / Serial", "Media", "Size", "Used by", "Wear", "SMART"], diskGroups, "proxmox-disks"));
         root.append(groupedTablePanel("ZFS Pools", poolGroups.reduce((sum, group) => sum + group.rows.length, 0), ["Pool", "Capacity", "Fragmentation", "Dedup", "Health"], poolGroups, "proxmox-zfs"));
         return root;
+      }
+
+      const PROXMOX_COLUMNS = { type: "Type", vmid: "VMID", node: "Node", system: "System", cpu: "CPU", memory: "Memory", disk: "Disk", network: "Net I/O", uptime: "Uptime", state: "State" };
+
+      function proxmoxVisibleColumns() { return Object.keys(PROXMOX_COLUMNS).filter((column) => state.proxmoxColumns.has(column)); }
+
+      function proxmoxMatches(resource, site) {
+        const attrs = resource.attributes || {}; const kind = resource.type === "proxmox.qemu" ? "vm" : resource.type === "proxmox.lxc" ? "lxc" : "node";
+        if (kind !== "node" && state.proxmoxType !== "all" && state.proxmoxType !== kind) return false;
+        if (state.proxmoxStatus !== "all" && statusKind(resource.status) !== state.proxmoxStatus) return false;
+        if (state.proxmoxFilterField && state.proxmoxFilterValue) {
+          const values = { node: [site, attrs.node].filter(Boolean).join(" "), os: attrs.os, vmid: attrs.vmid };
+          if (!String(values[state.proxmoxFilterField] ?? "").toLowerCase().includes(state.proxmoxFilterValue)) return false;
+        }
+        const text = [resource.name, resource.id, resource.status, site, attrs.node, attrs.vmid, attrs.os, attrs.architecture].join(" ").toLowerCase();
+        return !state.proxmoxSearch || text.includes(state.proxmoxSearch);
+      }
+
+      function proxmoxGuestCell(column, snapshot, resource, site) {
+        const attrs = resource.attributes || {};
+        if (column === "type") return textCell(resource.type === "proxmox.qemu" ? "VM" : "LXC");
+        if (column === "vmid") return numberCell(attrs.vmid ?? "—");
+        if (column === "node") return textCell(attrs.node || site);
+        if (column === "system") return systemChipCell(attrs.os || "—");
+        if (column === "cpu" || column === "memory" || column === "disk" || column === "network") return proxmoxMetricCell(snapshot, resource, column);
+        if (column === "uptime") return textCell(formatDuration(attrs.uptime_seconds));
+        return statusCell(resource.status);
+      }
+
+      function proxmoxMetricCell(snapshot, resource, metric) {
+        const attrs = resource.attributes || {}; const values = resource.metrics || {};
+        if (state.proxmoxDisplay === "trends") return proxmoxTrendCell(snapshot, resource, metric);
+        if (metric === "cpu") return metricBarCell(Number(values["cpu.ratio"]) * 100, 100, "percent");
+        if (metric === "memory") return usageBarCell(values["memory.used_bytes"], values["memory.total_bytes"] || attrs.max_memory_bytes);
+        if (metric === "disk") {
+          const used = numberOrNull(values["disk.used_bytes"]); const total = numberOrNull(values["disk.total_bytes"] || attrs.max_disk_bytes);
+          const untrustedQEMUZero = resource.type === "proxmox.qemu" && used === 0 && !String(attrs.disk_source || "").startsWith("qga_");
+          return used === null || total === null || untrustedQEMUZero ? textCell("—") : usageBarCell(used, total);
+        }
+        const rx = numberOrNull(values["network.rx_bytes"]); const tx = numberOrNull(values["network.tx_bytes"]);
+        return textCell(rx === null && tx === null ? "—" : `RX ${formatBytes(rx || 0)} · TX ${formatBytes(tx || 0)}`);
+      }
+
+      function proxmoxHistoryKey(snapshot) { return `${scopeKey(snapshot)}\u0000${state.proxmoxRange}`; }
+
+      function proxmoxTrendCell(snapshot, resource, metric) {
+        const series = mergeTrendSample(state.proxmoxHistory.get(proxmoxHistoryKey(snapshot))?.[resource.id] || [], proxmoxCurrentSample(snapshot, resource));
+        const td = document.createElement("td"); const wrap = element("div", "trend-cell");
+        const canvas = document.createElement("canvas"); canvas.setAttribute("aria-label", `${metric} trend`);
+        const values = proxmoxTrendValues(series, metric); const current = values.at(-1);
+        const label = element("span", "trend-label"); label.textContent = current === undefined ? "—" : metric === "network" ? `${formatBytes(current)}/s` : `${current.toFixed(current < 10 ? 1 : 0)}%`;
+        wrap.append(canvas, label); td.append(wrap);
+        requestAnimationFrame(() => drawTrend(canvas, values, metric === "cpu" ? "#8b5cf6" : metric === "memory" ? "#f59e0b" : "#10b981", metric === "network" ? {} : { minimum: 0, maximum: 100 }));
+        return td;
+      }
+
+      function proxmoxCurrentSample(snapshot, resource) {
+        const collectedAt = snapshot.collected_at; if (!Number.isFinite(Date.parse(collectedAt || ""))) return null;
+        const attrs = resource.attributes || {}; const metrics = { ...(resource.metrics || {}) };
+        if (!Number.isFinite(Number(metrics["memory.total_bytes"])) && Number.isFinite(Number(attrs.max_memory_bytes))) metrics["memory.total_bytes"] = Number(attrs.max_memory_bytes);
+        if (!Number.isFinite(Number(metrics["disk.total_bytes"])) && Number.isFinite(Number(attrs.max_disk_bytes))) metrics["disk.total_bytes"] = Number(attrs.max_disk_bytes);
+        return { collected_at: collectedAt, metrics };
+      }
+
+      function mergeTrendSample(samples, current) {
+        if (!current) return [...samples];
+        const merged = new Map(samples.map((sample) => [sample.collected_at, sample])); merged.set(current.collected_at, current);
+        return [...merged.values()].sort((left, right) => Date.parse(left.collected_at) - Date.parse(right.collected_at));
+      }
+
+      function proxmoxTrendValues(samples, metric) {
+        if (metric === "network") return samples.slice(1).map((sample, index) => {
+          const previous = samples[index]; const seconds = (Date.parse(sample.collected_at) - Date.parse(previous.collected_at)) / 1000;
+          const current = Number(sample.metrics?.["network.rx_bytes"] || 0) + Number(sample.metrics?.["network.tx_bytes"] || 0);
+          const before = Number(previous.metrics?.["network.rx_bytes"] || 0) + Number(previous.metrics?.["network.tx_bytes"] || 0);
+          return seconds > 0 ? Math.max(0, current - before) / seconds : NaN;
+        }).filter(Number.isFinite);
+        return samples.map((sample) => {
+          const values = sample.metrics || {};
+          if (metric === "cpu") return Number(values["cpu.percent"] ?? Number(values["cpu.ratio"]) * 100);
+          if (metric === "memory") return ratioPercent(values["memory.used_bytes"], values["memory.total_bytes"]);
+          if (metric === "disk") return ratioPercent(values["disk.used_bytes"], values["disk.total_bytes"]);
+          return NaN;
+        }).filter(Number.isFinite);
+      }
+
+      function ratioPercent(used, total) { return Number(total) > 0 ? Number(used) / Number(total) * 100 : NaN; }
+
+      function drawTrend(canvas, values, color, bounds = {}) {
+        const context = canvas.getContext("2d"); if (!context) return;
+        const rect = canvas.getBoundingClientRect(); const width = rect.width || 150; const height = rect.height || 28; const ratio = Math.max(1, window.devicePixelRatio || 1);
+        const backingWidth = Math.max(1, Math.round(width * ratio)); const backingHeight = Math.max(1, Math.round(height * ratio));
+        if (canvas.width !== backingWidth || canvas.height !== backingHeight) { canvas.width = backingWidth; canvas.height = backingHeight; }
+        context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, width, height); context.strokeStyle = "rgba(148,163,184,.28)"; context.lineWidth = 1; context.beginPath(); context.moveTo(0, height - 2); context.lineTo(width, height - 2); context.stroke();
+        if (values.length < 2) return;
+        const automaticMinimum = Math.min(...values); const automaticMaximum = Math.max(...values); const automaticSpread = automaticMaximum - automaticMinimum;
+        const padding = automaticSpread ? automaticSpread * .08 : Math.max(Math.abs(automaticMaximum) * .08, 1);
+        const minimum = Number.isFinite(bounds.minimum) ? bounds.minimum : Math.max(0, automaticMinimum - padding);
+        const maximum = Number.isFinite(bounds.maximum) ? bounds.maximum : automaticMaximum + padding; const spread = maximum - minimum || 1;
+        context.strokeStyle = color; context.lineWidth = 1.6; context.beginPath();
+        values.forEach((value, index) => { const x = index / (values.length - 1) * width; const normalized = Math.max(0, Math.min(1, (value - minimum) / spread)); const y = height - 3 - normalized * (height - 7); index ? context.lineTo(x, y) : context.moveTo(x, y); }); context.stroke();
+      }
+
+      function proxmoxToolbar(snapshots) {
+        const toolbar = element("section", "proxmox-toolbar");
+        const search = document.createElement("input"); search.type = "search"; search.placeholder = "Search VMs and LXCs by name, VMID, node, or status"; search.value = state.proxmoxSearch;
+        search.addEventListener("input", () => { state.proxmoxSearch = search.value.trim().toLowerCase(); renderSummaries(); }); toolbar.append(search);
+        const row = element("div", "proxmox-toolbar-row");
+        row.append(proxmoxSegment([["all", "All"], ["vm", "VMs"], ["lxc", "LXCs"]], "proxmoxType"),
+          proxmoxSegment([["all", "All"], ["good", "Running"], ["warn", "Attention"], ["bad", "Stopped"]], "proxmoxStatus"),
+          proxmoxAdvancedFilter(), proxmoxSavedControl(), proxmoxSegment([[true, "Grouped"], [false, "List"]], "proxmoxGrouped"),
+          proxmoxSegment([["bars", "Bars"], ["trends", "Trends"]], "proxmoxDisplay"));
+        if (state.proxmoxDisplay === "trends") row.append(proxmoxSegment([["1h", "1h"], ["12h", "12h"], ["24h", "24h"], ["7d", "7d"]], "proxmoxRange", snapshots));
+        row.append(proxmoxColumnsControl()); toolbar.append(row); return toolbar;
+      }
+
+      function proxmoxSegment(items, field, snapshots = null) {
+        const group = element("div", "view-toggle proxmox-segment");
+        for (const [value, label] of items) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.classList.toggle("active", state[field] === value);
+          button.addEventListener("click", async () => { state[field] = value; savePreference(`disky.${field}`, value); if ((field === "proxmoxDisplay" && value === "trends") || field === "proxmoxRange") await loadProxmoxHistory(snapshots || currentProxmoxSnapshots()); renderSummaries(); }); group.append(button); }
+        return group;
+      }
+
+      function currentProxmoxSnapshots() { return state.summaries.filter((summary) => summary.provider === "proxmox" && !summary.stale).map((summary) => state.fullSnapshots.get(scopeKey(summary))).filter(Boolean); }
+
+      async function loadProxmoxHistory(snapshots) {
+        await Promise.all(snapshots.map(async (snapshot) => { const key = proxmoxHistoryKey(snapshot); if (state.proxmoxHistory.has(key)) return;
+          const query = new URLSearchParams({ client_uuid: snapshot.source_client_uuid, provider: snapshot.provider, provider_instance: snapshot.provider_instance, range: state.proxmoxRange });
+          try { const result = await requestJSON(`/api/disky/v1/history?${query}`); state.proxmoxHistory.set(key, result.data || {}); }
+          catch (error) { if (error.status !== 401 && error.status !== 403) throw error; }
+        }));
+      }
+
+      function proxmoxSavedControl() {
+        const wrap = element("div", "proxmox-saved"); const save = document.createElement("button"); save.type = "button"; save.textContent = state.proxmoxSavedFilter ? "Update saved" : "Save filter";
+        save.addEventListener("click", () => { state.proxmoxSavedFilter = { search: state.proxmoxSearch, type: state.proxmoxType, status: state.proxmoxStatus, field: state.proxmoxFilterField, value: state.proxmoxFilterValue }; savePreference("disky.proxmox.saved-filter", state.proxmoxSavedFilter); renderSummaries(); }); wrap.append(save);
+        if (state.proxmoxSavedFilter) { const apply = document.createElement("button"); apply.type = "button"; apply.textContent = "Saved"; apply.addEventListener("click", () => { state.proxmoxSearch = state.proxmoxSavedFilter.search || ""; state.proxmoxType = state.proxmoxSavedFilter.type || "all"; state.proxmoxStatus = state.proxmoxSavedFilter.status || "all"; state.proxmoxFilterField = state.proxmoxSavedFilter.field || ""; state.proxmoxFilterValue = state.proxmoxSavedFilter.value || ""; renderSummaries(); }); wrap.append(apply); }
+        return wrap;
+      }
+
+      function proxmoxAdvancedFilter() {
+        const wrap = element("label", "proxmox-advanced-filter"); const label = element("span"); label.textContent = "FILTER"; const select = document.createElement("select"); select.setAttribute("aria-label", "Proxmox filter field");
+        select.append(option("", "Add filter"), option("node", "Node"), option("os", "OS"), option("vmid", "VMID")); select.value = state.proxmoxFilterField;
+        select.addEventListener("change", () => { state.proxmoxFilterField = select.value; if (!select.value) state.proxmoxFilterValue = ""; renderSummaries(); }); wrap.append(label, select);
+        if (state.proxmoxFilterField) { const input = document.createElement("input"); input.type = "search"; input.placeholder = `Filter ${state.proxmoxFilterField}`; input.value = state.proxmoxFilterValue; input.addEventListener("input", () => { state.proxmoxFilterValue = input.value.trim().toLowerCase(); renderSummaries(); }); wrap.append(input); }
+        return wrap;
+      }
+
+      function proxmoxColumnsControl() {
+        const details = element("details", "columns-control"); const summary = document.createElement("summary"); const hidden = Object.keys(PROXMOX_COLUMNS).length - state.proxmoxColumns.size; summary.textContent = `Columns${hidden ? ` · ${hidden} hidden` : ""}`; details.append(summary);
+        const menu = element("div", "columns-menu"); const heading = element("div", "columns-heading"); const strong = document.createElement("strong"); strong.textContent = "Show columns"; const all = document.createElement("button"); all.type = "button"; all.textContent = "Show all"; all.addEventListener("click", () => { state.proxmoxColumns = new Set(Object.keys(PROXMOX_COLUMNS)); savePreference("disky.proxmox.columns", [...state.proxmoxColumns]); renderSummaries(); }); heading.append(strong, all); menu.append(heading);
+        for (const [key, label] of Object.entries(PROXMOX_COLUMNS)) { const item = element("label", "column-option"); const input = document.createElement("input"); input.type = "checkbox"; input.checked = state.proxmoxColumns.has(key); input.addEventListener("change", () => { input.checked ? state.proxmoxColumns.add(key) : state.proxmoxColumns.delete(key); savePreference("disky.proxmox.columns", [...state.proxmoxColumns]); renderSummaries(); }); item.append(input, document.createTextNode(label)); menu.append(item); }
+        details.append(menu); return details;
       }
 
       function nvidiaWorkspace(snapshots) {
@@ -790,6 +1420,7 @@
 
       function swarmTables(snapshots, needle) {
         const nodeRows = [];
+        const stackGroups = [];
         const serviceGroups = [];
         for (const snapshot of snapshots) {
           const host = state.clientNames.get(snapshot.source_client_uuid) || snapshot.source_client_uuid;
@@ -801,6 +1432,16 @@
               textCell(attrs.availability || "—"), textCell(attrs.engine_version || "—"), textCell(attrs.address || "—"), statusCell(node.status)
             ], `swarm-node:${snapshot.source_client_uuid}:${node.id}`));
           }
+          const stackRows = resources.filter((item) => item.type === "docker.swarm.stack").map((stack) => {
+            const attrs = stack.attributes || {}; const metrics = stack.metrics || {};
+            const text = [stack.name, host, stack.status, attrs.grouping_method].join(" ").toLowerCase();
+            if ((needle && !text.includes(needle)) || !matchesStatusFilter(stack.status)) return null;
+            const tasks = Number.isFinite(metrics["tasks.running"]) ? `${metrics["tasks.running"]} / ${metrics["tasks.desired"] ?? "—"}` : "—";
+            return expandableRow([hostNameCell(stack.name || stack.id, stack.status), textCell(host), numberCell(metrics["services.total"] ?? 0),
+              textCell(tasks), textCell(attrs.grouping_method || "label"), statusCell(stack.status)], orchestrationGroupDetailPanel(snapshot, stack),
+            `swarm-stack:${snapshot.source_client_uuid}:${stack.id}`);
+          }).filter(Boolean).sort((a, b) => a.cells[0].textContent.localeCompare(b.cells[0].textContent));
+          if (stackRows.length) stackGroups.push({ host, rows: stackRows });
           const rows = resources.filter((item) => item.type === "docker.swarm.service").map((service) => {
             const attrs = service.attributes || {}; const metrics = service.metrics || {};
             const text = [service.name, host, service.status, attrs.image, attrs.mode].join(" ").toLowerCase();
@@ -813,6 +1454,8 @@
         }
         return [
           pulseTablePanel("Swarm Nodes", nodeRows.length, ["Node", "Observed by", "Role", "Availability", "Engine", "Address", "State"], nodeRows, "swarm-nodes"),
+          groupedTablePanel("Swarm Stacks", stackGroups.reduce((sum, group) => sum + group.rows.length, 0),
+            ["Stack", "Host", "Services", "Tasks", "Grouping", "State"], stackGroups, "swarm-stacks"),
           groupedTablePanel("Swarm Services", serviceGroups.reduce((sum, group) => sum + group.rows.length, 0),
             ["Service", "Host", "Image", "Mode", "Tasks", "State"], serviceGroups)
         ];
@@ -854,7 +1497,8 @@
       }
 
       function metricBarCell(value, total = 100, mode = "percent") {
-        const numeric = Number(value); const maximum = Number(total);
+        const numeric = value === null || value === undefined || value === "" ? NaN : Number(value);
+        const maximum = total === null || total === undefined || total === "" ? NaN : Number(total);
         const percent = Number.isFinite(numeric) && Number.isFinite(maximum) && maximum > 0
           ? Math.max(0, Math.min(100, mode === "percent" ? numeric : numeric / maximum * 100)) : null;
         const td = document.createElement("td"); const wrap = element("div", "usage-cell");
@@ -1010,6 +1654,7 @@
       }
 
       function formatDuration(value) {
+        if (value === null || value === undefined || value === "") return "—";
         let seconds = Number(value); if (!Number.isFinite(seconds) || seconds < 0) return "—";
         const days = Math.floor(seconds / 86400); seconds %= 86400;
         const hours = Math.floor(seconds / 3600); const minutes = Math.floor(seconds % 3600 / 60);
@@ -1035,21 +1680,72 @@
         ]);
       }
 
-      function containerDetailPanel(resource, context) {
-        const attrs = resource.attributes || {}; const metrics = resource.metrics || {};
-        const workload = context.compose ? `${context.compose.project} / ${context.compose.service}` : context.swarm ? `Swarm / ${context.swarm.service}` : "Standalone";
-        const sections = [
-          ["Runtime", [["Host", context.host], ["Image", attrs.image], ["Runtime", context.runtime], ["State", resource.status], ["Workload", workload]]],
-          ["Health", [["Status", attrs.health || resource.status], ["Restart count", attrs.restart_count ?? "—"], ["Created", formatCreated(attrs.created)]]],
-          ["Metrics", [["CPU", Number.isFinite(Number(metrics["cpu.percent"])) ? `${Number(metrics["cpu.percent"]).toFixed(1)}%` : "—"], ["Memory", `${formatBytes(Number(metrics["memory.used_bytes"]))} / ${formatBytes(Number(metrics["memory.limit_bytes"]))}`]]],
-          ["Ports", [["Published", formatPorts(attrs.ports)]]], ["Networks", [["Attached", formatNetworks(attrs.networks)]]],
-          ["Mounts", [["Attached", formatMounts(attrs.mounts)]]]
-        ];
-        const surface = detailSurface(sections);
-        const raw = document.createElement("details"); raw.className = "raw inline-raw";
-        const summary = document.createElement("summary"); summary.textContent = "Raw resource data";
-        const pre = document.createElement("pre"); pre.textContent = JSON.stringify({ labels: resource.labels || {}, attributes: attrs, metrics }, null, 2);
-        raw.append(summary, pre); surface.append(raw); return surface;
+      function isZeroTimestamp(value) { return !value || /^0001-01-01/.test(String(value)); }
+
+      function formatTimestamp(value) {
+        if (isZeroTimestamp(value)) return "";
+        const numeric = Number(value); const normalized = Number.isFinite(numeric) && numeric > 0 && numeric < 1e12 ? numeric * 1000 : value;
+        const timestamp = new Date(normalized); if (!Number.isFinite(timestamp.getTime())) return String(value);
+        return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
+      }
+
+      function shortIdentifier(value) {
+        const text = String(value || ""); if (text.length <= 28) return text;
+        const prefix = text.startsWith("sha256:") ? "sha256:" : ""; const body = prefix ? text.slice(prefix.length) : text;
+        return `${prefix}${body.slice(0, 12)}…${body.slice(-6)}`;
+      }
+
+      function copyableValue(value) {
+        const wrap = element("span", "copyable-value"); const code = document.createElement("code"); code.textContent = shortIdentifier(value); code.title = String(value || "");
+        const button = document.createElement("button"); button.type = "button"; button.className = "copy-value-button"; button.textContent = "Copy";
+        button.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(String(value || "")); button.textContent = "Copied"; }
+          catch (_) { button.textContent = "Unavailable"; }
+          setTimeout(() => { button.textContent = "Copy"; }, 1200);
+        });
+        wrap.append(code, button); return wrap;
+      }
+
+      function containerDetailCard(title) {
+        const card = element("section", "inline-detail-panel container-detail-card"); const heading = document.createElement("h4"); heading.textContent = title; card.append(heading); return card;
+      }
+
+      function appendContainerKeyValues(card, entries) {
+        if (!entries.length) { const empty = element("p", "container-detail-empty"); empty.textContent = "None"; card.append(empty); return card; }
+        const list = element("dl", "key-value-list container-key-values");
+        for (const [label, value] of entries) {
+          if (value === undefined || value === null || value === "") continue;
+          const dt = document.createElement("dt"); dt.textContent = label; const dd = document.createElement("dd");
+          if (value instanceof Node) dd.append(value); else { dd.textContent = String(value); dd.title = String(value); }
+          list.append(dt, dd);
+        }
+        card.append(list); return card;
+      }
+
+      function containerDetailPanel(resource, context = {}) {
+        const attrs = resource.attributes || {}; const labels = resource.labels || {};
+        const workload = context.compose ? `${context.compose.project} / ${context.compose.service}` : context.swarm ? `${context.swarm.stack || "Swarm"} / ${context.swarm.service}` : "Standalone";
+        const surface = element("div", "inline-detail-surface container-hybrid-detail");
+
+        const runtime = containerDetailCard("Runtime");
+        appendContainerKeyValues(runtime, [["Host", context.host || "—"], ["Runtime", context.runtime || "docker"], ["Workload", workload], ["Image", shortIdentifier(attrs.image || "—")]]);
+        const health = containerDetailCard("Health");
+        appendContainerKeyValues(health, [["State", resource.status || "unknown"], ["Health", attrs.health || "—"], ["Uptime", formatDuration(resourceUptimeSeconds(resource))], ["Restart count", attrs.restart_count ?? 0], ["Created", formatTimestamp(attrs.created) || formatCreated(attrs.created)]]);
+        const identity = containerDetailCard("Identity");
+        appendContainerKeyValues(identity, [["Hostname", attrs.hostname || "—"], ["Container ID", copyableValue(attrs.container_id || resource.id)], ["Image ID", attrs.image_id ? copyableValue(attrs.image_id) : "—"], ["Started", formatTimestamp(attrs.started_at)]]);
+
+        const ports = containerDetailCard("Ports");
+        appendContainerKeyValues(ports, arrayValue(attrs.ports).map((item) => [item.container_port || "Port", item.host_port ? `${item.host_ip || "0.0.0.0"}:${item.host_port}` : "Internal only"]));
+        const networks = containerDetailCard("Networks");
+        appendContainerKeyValues(networks, arrayValue(attrs.networks).flatMap((item) => [["Network", item.name || "network"], ["IP", item.ip_address || item.ip || "—"], ["Gateway", item.gateway || "—"], ["MAC", item.mac_address || item.mac || "—"]]));
+        const mounts = containerDetailCard("Mounts");
+        appendContainerKeyValues(mounts, arrayValue(attrs.mounts).map((item) => [`${item.name || item.type || "mount"} · ${item.read_only === true || item.rw === false ? "RO" : "RW"}`, `${item.source || "—"} → ${item.destination || "—"}`]));
+        surface.append(runtime, health, identity, ports, networks, mounts);
+
+        const advanced = document.createElement("details"); advanced.className = "raw inline-raw container-detail-advanced";
+        const summary = document.createElement("summary"); summary.textContent = `Labels & raw data${Object.keys(labels).length ? ` (${Object.keys(labels).length} labels)` : ""}`;
+        const pre = document.createElement("pre"); pre.textContent = JSON.stringify(resource, null, 2);
+        advanced.append(summary, pre); surface.append(advanced); return surface;
       }
 
       function genericResourceDetailPanel(resource) {
@@ -1100,18 +1796,30 @@
         table.append(thead, tbody); wrap.append(table); panel.append(heading, wrap); return panel;
       }
 
-      function appendPulseRow(tbody, row, columnCount) {
+      function appendPulseRow(tbody, row, columnCount, parentVisible = true) {
         const model = Array.isArray(row) ? { cells: row } : row;
-        const tr = document.createElement("tr"); tr.append(...model.cells); tbody.append(tr);
-        if (!model.detail) return;
+        const tr = document.createElement("tr"); tr.append(...model.cells); if (model.className) tr.classList.add(model.className); tbody.append(tr);
+        let open = state.tableExpanded.has(model.key);
+        const childControllers = (model.children || []).map((child) => appendPulseRow(tbody, child, columnCount, parentVisible && open));
+        let detailRow = null;
+        if (model.detail) {
+          detailRow = element("tr", "inline-detail-row"); const td = document.createElement("td"); td.colSpan = columnCount; td.append(model.detail); detailRow.append(td); tbody.append(detailRow);
+        }
+        const expandable = Boolean(model.detail || childControllers.length);
+        const applyVisibility = () => {
+          tr.classList.toggle("hidden", !parentVisible); tr.classList.toggle("expanded", expandable && open);
+          childControllers.forEach((controller) => controller.setParentVisible(parentVisible && open));
+          if (detailRow) detailRow.classList.toggle("hidden", !parentVisible || !open);
+        };
+        const controller = { setParentVisible(value) { parentVisible = value; applyVisibility(); } };
+        if (!expandable) { applyVisibility(); return controller; }
         tr.classList.add("expandable-row");
-        const detailRow = element("tr", "inline-detail-row"); const td = document.createElement("td"); td.colSpan = columnCount; td.append(model.detail); detailRow.append(td);
-        const open = state.tableExpanded.has(model.key); detailRow.classList.toggle("hidden", !open); tr.classList.toggle("expanded", open); tbody.append(detailRow);
         const toggle = () => {
-          const next = detailRow.classList.contains("hidden"); detailRow.classList.toggle("hidden", !next); tr.classList.toggle("expanded", next);
-          if (next) state.tableExpanded.add(model.key); else state.tableExpanded.delete(model.key);
+          open = !open; if (open) state.tableExpanded.add(model.key); else state.tableExpanded.delete(model.key); applyVisibility();
         };
         const chevron = tr.querySelector(".row-chevron"); if (chevron) { chevron.setAttribute("role", "button"); chevron.tabIndex = 0; chevron.addEventListener("click", toggle); chevron.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } }); }
+        applyVisibility();
+        return controller;
       }
 
       function groupedTablePanel(title, count, headers, groups, kind = "") {

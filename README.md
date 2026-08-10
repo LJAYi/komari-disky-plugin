@@ -45,6 +45,7 @@ after TTL cleanup.
 | `GET` | `/api/disky/v1/snapshots?view=summary` | Admin session/API key | Query paginated snapshot summaries |
 | `GET` | `/api/disky/v1/snapshots?view=full&client_uuid=...&provider=...&provider_instance=...` | Admin session/API key | Query one exact snapshot |
 | `GET` | `/api/disky/v1/health` | Admin session/API key | Query derived provider and resource health issues |
+| `GET` | `/api/disky/v1/history?client_uuid=...&provider=...&provider_instance=...&range=1h` | Admin session/API key | Query bounded resource trends (`1h`, `12h`, `24h`, `7d`) |
 | `GET` | `/api/disky/v1/overview` | Public | Query aggregate counts only |
 | RPC | `plugin:disky.getOverview` | Public-safe | Query aggregate counts only |
 
@@ -87,6 +88,9 @@ behind Komari administrator authentication; only aggregate counts are public.
 - stale snapshot bodies are then removed, while generation watermarks and the
   retired-generation set remain durable to reject delayed or replayed uploads;
 - each client is limited to 32 provider scopes and the plugin to 512 scopes;
+- Proxmox node/VM/LXC, Docker engine/container, and WSL history stores only an
+  allowlist of metrics, samples at most once per minute, retains seven days,
+  and returns at most 160 points per resource;
 - state is atomically written under Komari's plugin-scoped `__storageDir__`.
 
 Only `node` (for the scoped persistent directory) and `allowRoutes` permissions
@@ -117,8 +121,9 @@ package, and plugin manifest versions match before creating the GitHub release.
 ## Status
 
 The snapshot schema remains deliberately generic while the bundled page adds
-provider-specific views. Binding management, alert rules, actions, and metric
-history beyond Komari's native host metrics remain future work.
+provider-specific views. Binding management and user-defined alert rules remain
+future work. Extended resource history is deliberately bounded and separate from
+Komari's native host metric store.
 
 ## License and attribution
 
