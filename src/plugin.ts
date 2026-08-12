@@ -11,15 +11,18 @@ import { JsonFileSnapshotStore } from "./storage";
 import { LIMITS, parseSnapshotInput, ValidationError } from "./validation";
 import { ControlRegistry } from "./control-registry";
 import { JsonFileControlStore } from "./control-store";
+import { BackupManager } from "./backup";
 
 let registry: SnapshotRegistry;
 let history: ResourceHistoryStore;
 let controls: ControlRegistry;
+let backups: BackupManager;
 const DISKY_ACTION_PREFIX = "# disky-action-v1 ";
 
 definePlugin({
   async load() {
     controls = new ControlRegistry(new JsonFileControlStore(__storageDir__));
+    backups = new BackupManager(__storageDir__);
     const settings = await configuredSettings();
     registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__), undefined, {
       container_memory_warning_percent: settings.container_memory_warning_percent,
@@ -43,6 +46,8 @@ definePlugin({
     server.route("GET", "/api/disky/v1/bindings", listBindings);
     server.route("POST", "/api/disky/v1/bindings", createBinding);
     server.route("DELETE", "/api/disky/v1/bindings", deleteBinding);
+    server.route("GET", "/api/disky/v1/backup", createBackup);
+    server.route("POST", "/api/disky/v1/restore", restoreBackup);
     server.route("GET", "/api/disky/v1/overview", (_request, response) => {
       noStore(response);
       jsonResponse(response, { ok: true, data: registry.overview() });
@@ -59,6 +64,30 @@ definePlugin({
     });
   },
 });
+
+function createBackup(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  jsonResponse(response, { ok: true, data: backups.create() });
+}
+
+async function restoreBackup(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  try {
+    backups.restore(JSON.parse(request.body || "{}"));
+    controls = new ControlRegistry(new JsonFileControlStore(__storageDir__));
+    const settings = await configuredSettings();
+    registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__), undefined, {
+      container_memory_warning_percent: settings.container_memory_warning_percent,
+      container_memory_critical_percent: settings.container_memory_critical_percent,
+    });
+    history = new ResourceHistoryStore(__storageDir__);
+    jsonResponse(response, { ok: true, restored_at: new Date().toISOString() });
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
+  }
+}
 
 function listBindings(request: PluginRequest, response: PluginResponse): void {
   noStore(response);
@@ -206,7 +235,9 @@ async function listActions(request: PluginRequest, response: PluginResponse): Pr
   }
   try {
     const tasks = await server.call<unknown[]>("admin:getTasks");
-    const actions = (Array.isArray(tasks) ? tasks : []).map(projectDiskyAction).filter(Boolean);
+    const liveActions = (Array.isArray(tasks) ? tasks : []).map(projectDiskyAction).filter(Boolean);
+    const byTask = new Map(liveActions.flatMap((action) => typeof action?.task_id === "string" ? [[action.task_id, action]] : []));
+    const actions = controls.actions().map((audit) => ({ ...audit, ...(audit.task_id ? byTask.get(audit.task_id) : {}) }));
     jsonResponse(response, { ok: true, data: actions });
   } catch (error) {
     console.error(`disky: action history query failed: ${errorMessage(error)}`);
@@ -263,10 +294,18 @@ async function createAction(request: PluginRequest, response: PluginResponse): P
     requested_at: new Date().toISOString(),
   })).toString("base64url");
   const command = `${DISKY_ACTION_PREFIX}${metadata}\ndocker ${action} -- ${containerID}`;
+  const audit = controls.beginAction({
+    requested_by: adminActor(request), action: action as "start" | "stop" | "restart",
+    source_client_uuid: clientUUID, provider: "docker", provider_instance: providerInstance,
+    resource_id: resourceID, resource_name: resource.name || containerID.slice(0, 12), target_id: containerID,
+  });
   try {
     const result = await server.call<Record<string, unknown>>("admin:exec", { command, clients: [clientUUID] });
-    jsonResponse(response, { ok: true, data: { ...result, action, resource_id: resourceID } }, 202);
+    const taskID = typeof result.task_id === "string" ? result.task_id : undefined;
+    const persisted = controls.finishAction(audit.id, { task_id: taskID });
+    jsonResponse(response, { ok: true, data: { ...result, ...persisted } }, 202);
   } catch (error) {
+    controls.finishAction(audit.id, { error: errorMessage(error) });
     console.error(`disky: container action failed: ${errorMessage(error)}`);
     jsonResponse(response, { ok: false, error: errorMessage(error) }, 502);
   }

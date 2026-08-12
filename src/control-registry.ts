@@ -4,7 +4,7 @@ import {
   type ControlDatabase,
   type JsonFileControlStore,
 } from "./control-store";
-import type { DiskyRuntimeSettings, ResourceBinding } from "./types";
+import type { ActionAuditRecord, DiskyRuntimeSettings, ResourceBinding } from "./types";
 import { LIMITS } from "./validation";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$/;
@@ -71,6 +71,33 @@ export class ControlRegistry {
     delete this.database.bindings[id];
     this.store.save(this.database);
     return true;
+  }
+
+  actions(): ActionAuditRecord[] {
+    return Object.values(this.database.action_audit).sort((a, b) => b.requested_at.localeCompare(a.requested_at));
+  }
+
+  beginAction(input: Omit<ActionAuditRecord, "id" | "requested_at" | "status">): ActionAuditRecord {
+    const record: ActionAuditRecord = { id: randomUUID(), requested_at: this.now().toISOString(), status: "submitting", ...input };
+    this.database.action_audit[record.id] = record;
+    this.trimActions();
+    this.store.save(this.database);
+    return { ...record };
+  }
+
+  finishAction(id: string, result: { task_id?: string; error?: string }): ActionAuditRecord {
+    const record = this.database.action_audit[id];
+    if (!record) throw new Error("action audit record not found");
+    record.status = result.error ? "failed" : "submitted";
+    if (result.task_id) record.task_id = result.task_id;
+    if (result.error) record.error = result.error.slice(0, 1000);
+    this.store.save(this.database);
+    return { ...record };
+  }
+
+  private trimActions(): void {
+    const keep = Object.values(this.database.action_audit).sort((a, b) => b.requested_at.localeCompare(a.requested_at)).slice(0, 1000);
+    this.database.action_audit = Object.fromEntries(keep.map((record) => [record.id, record]));
   }
 }
 

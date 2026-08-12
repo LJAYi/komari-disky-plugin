@@ -267,6 +267,7 @@ describe("operations HTTP routes", () => {
       action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
     }, adminContext());
     expect(response.statusCode).toBe(202);
+    expect(JSON.parse(response.body).data).toMatchObject({ status: "submitted", requested_by: "admin", task_id: "task-disky" });
     expect(runtime.call).toHaveBeenCalledWith("admin:exec", {
       clients: ["client-actions"],
       command: expect.stringMatching(/^# disky-action-v1 [A-Za-z0-9_-]+\ndocker restart -- 0123456789abcdef0123456789abcdef$/),

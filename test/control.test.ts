@@ -39,6 +39,14 @@ describe("Disky control state", () => {
     new ControlRegistry(new JsonFileControlStore(directory)).updateSettings({ patrol_enabled: false });
     expect(JSON.parse(readFileSync(join(directory, "control-v1.json"), "utf8"))).toMatchObject({ schema_version: 1, settings_initialized: true });
   });
+
+  it("keeps a durable bounded action audit independent of Komari task retention", () => {
+    const registry = new ControlRegistry(new JsonFileControlStore(temporaryDirectory()), () => new Date("2026-08-12T01:00:00Z"));
+    const started = registry.beginAction({ requested_by: "admin", action: "restart", source_client_uuid: "client", provider: "docker", provider_instance: "local", resource_id: "docker.container:web", resource_name: "web", target_id: "0123456789ab" });
+    const finished = registry.finishAction(started.id, { task_id: "task-1" });
+    expect(finished).toMatchObject({ status: "submitted", task_id: "task-1", requested_by: "admin" });
+    expect(registry.actions()).toEqual([finished]);
+  });
 });
 
 function temporaryDirectory(): string {

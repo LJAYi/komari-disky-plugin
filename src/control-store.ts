@@ -1,4 +1,4 @@
-import type { DiskyRuntimeSettings, ResourceBinding } from "./types";
+import type { ActionAuditRecord, DiskyRuntimeSettings, ResourceBinding } from "./types";
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,6 +8,7 @@ export interface ControlDatabase {
   settings_initialized: boolean;
   settings: DiskyRuntimeSettings;
   bindings: Record<string, ResourceBinding>;
+  action_audit: Record<string, ActionAuditRecord>;
 }
 
 export const DEFAULT_RUNTIME_SETTINGS: DiskyRuntimeSettings = {
@@ -34,7 +35,7 @@ export class JsonFileControlStore {
     if (parsed?.schema_version !== 1 || !isObject(parsed.settings) || !isObject(parsed.bindings)) {
       throw new Error("unsupported Disky control database schema");
     }
-    return { ...parsed, settings_initialized: parsed.settings_initialized === true } as ControlDatabase;
+    return { ...parsed, settings_initialized: parsed.settings_initialized === true, action_audit: isObject(parsed.action_audit) ? parsed.action_audit : {} } as ControlDatabase;
   }
 
   save(database: ControlDatabase): void {
@@ -45,7 +46,7 @@ export class JsonFileControlStore {
 }
 
 export function emptyControlDatabase(): ControlDatabase {
-  return { schema_version: 1, settings_initialized: false, settings: { ...DEFAULT_RUNTIME_SETTINGS }, bindings: {} };
+  return { schema_version: 1, settings_initialized: false, settings: { ...DEFAULT_RUNTIME_SETTINGS }, bindings: {}, action_audit: {} };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

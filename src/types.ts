@@ -158,3 +158,19 @@ export interface ResourceBinding {
   created_at: string;
   updated_at: string;
 }
+
+export interface ActionAuditRecord {
+  id: string;
+  requested_at: string;
+  requested_by: string;
+  action: "start" | "stop" | "restart";
+  source_client_uuid: string;
+  provider: "docker";
+  provider_instance: string;
+  resource_id: string;
+  resource_name: string;
+  target_id: string;
+  status: "submitting" | "submitted" | "failed";
+  task_id?: string;
+  error?: string;
+}
