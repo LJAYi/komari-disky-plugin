@@ -264,6 +264,7 @@ async function createAction(request: PluginRequest, response: PluginResponse): P
     return;
   }
   const action = typeof body.action === "string" ? body.action : "";
+  const confirmation = typeof body.confirm_resource_id === "string" ? body.confirm_resource_id : "";
   const clientUUID = typeof body.client_uuid === "string" ? body.client_uuid : "";
   const providerInstance = typeof body.provider_instance === "string" ? body.provider_instance : "";
   const resourceID = typeof body.resource_id === "string" ? body.resource_id : "";
@@ -272,6 +273,10 @@ async function createAction(request: PluginRequest, response: PluginResponse): P
       optionalIdentifierQuery(providerInstance) !== providerInstance ||
       optionalIdentifierQuery(resourceID) !== resourceID) {
     jsonResponse(response, { ok: false, error: "invalid container action request" }, 400);
+    return;
+  }
+  if (confirmation !== resourceID) {
+    jsonResponse(response, { ok: false, error: "resource confirmation does not match the requested target" }, 409);
     return;
   }
   const snapshot = registry.list({ source_client_uuid: clientUUID, provider: "docker", provider_instance: providerInstance })[0];

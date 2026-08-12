@@ -10,7 +10,7 @@
     "en": "Receives and presents resource snapshots and topology from Komari Disky Agent."
   },
   "author": "Komari Disky contributors",
-  "version": "0.1.0",
+  "version": "0.2.0-rc.1",
   "komari": ">=1.4.0",
   "entry": "script.js",
   "permissions": {
@@ -71,12 +71,20 @@
   },
   "pages": [
     {
-      "file": "pages/index.html",
+      "file": "pages/react/index.html",
       "title": {
         "zh-CN": "Disky 资源",
         "en": "Disky Resources"
       },
       "visibility": "public"
+    },
+    {
+      "file": "pages/index.html",
+      "title": {
+        "zh-CN": "Disky 旧版页面",
+        "en": "Disky Legacy UI"
+      },
+      "visibility": "admin"
     }
   ]
 }

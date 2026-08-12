@@ -248,7 +248,7 @@ describe("operations HTTP routes", () => {
 
   it("keeps container actions disabled by default", async () => {
     const response = await route("POST", "/api/disky/v1/actions", {
-      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
+      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web", confirm_resource_id: "docker:container:web",
     }, adminContext());
     expect(response.statusCode).toBe(403);
   });
@@ -264,7 +264,7 @@ describe("operations HTTP routes", () => {
     }), agentContext("client-actions"));
     runtime.call.mockResolvedValueOnce({ task_id: "task-disky" });
     const response = await route("POST", "/api/disky/v1/actions", {
-      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
+      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web", confirm_resource_id: "docker:container:web",
     }, adminContext());
     expect(response.statusCode).toBe(202);
     expect(JSON.parse(response.body).data).toMatchObject({ status: "submitted", requested_by: "admin", task_id: "task-disky" });
@@ -284,10 +284,17 @@ describe("operations HTTP routes", () => {
     expect(accepted.statusCode).toBe(201);
     runtime.call.mockClear();
     const response = await route("POST", "/api/disky/v1/actions", {
-      action: "stop", client_uuid: "client-unsafe-actions", provider_instance: "unsafe-actions", resource_id: "docker:container:unsafe",
+      action: "stop", client_uuid: "client-unsafe-actions", provider_instance: "unsafe-actions", resource_id: "docker:container:unsafe", confirm_resource_id: "docker:container:unsafe",
     }, adminContext());
     expect(response.statusCode).toBe(422);
     expect(runtime.call).not.toHaveBeenCalled();
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: false }, adminContext());
+  });
+
+  it("requires an exact resource confirmation before submitting an action", async () => {
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: true }, adminContext());
+    const response = await route("POST", "/api/disky/v1/actions", { action:"restart", client_uuid:"client-actions", provider_instance:"actions", resource_id:"docker:container:web", confirm_resource_id:"docker:container:other" }, adminContext());
+    expect(response.statusCode).toBe(409);
     await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: false }, adminContext());
   });
 });

@@ -1886,7 +1886,8 @@
             button.disabled = true;
             try {
               await requestJSON("/api/disky/v1/actions", { method: "POST", body: {
-                action, client_uuid: snapshot.source_client_uuid, provider_instance: snapshot.provider_instance, resource_id: resource.id
+                action, client_uuid: snapshot.source_client_uuid, provider_instance: snapshot.provider_instance, resource_id: resource.id,
+                confirm_resource_id: resource.id
               }});
               await loadOperationData("actions");
               document.querySelector("#updated").textContent = `${resource.name || resource.id}: ${button.textContent} 已提交`;
