@@ -9,7 +9,9 @@
   },
   "scripts": {
     "check": "komari-plugin-dev check",
-    "build": "komari-plugin-dev build",
+    "build": "npm run web:build && komari-plugin-dev build",
+    "web:build": "vite build --config vite.web.config.ts",
+    "web:dev": "vite --config vite.web.config.ts",
     "pack": "node scripts/pack.mjs",
     "pack:verify": "node scripts/verify-package.mjs",
     "typecheck": "tsc --noEmit",
@@ -26,13 +28,21 @@
     ]
   },
   "dependencies": {
-    "@komari-monitor/plugin-sdk": "^1.4.1"
+    "@komari-monitor/plugin-sdk": "^1.4.1",
+    "@tanstack/react-query": "^5.101.4",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-router-dom": "^7.18.2"
   },
   "devDependencies": {
     "@komari-monitor/plugin-dev": "^1.4.1",
     "@types/node": "^22.0.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@vitejs/plugin-react": "^5.1.4",
     "archiver": "7.0.1",
     "typescript": "^5.0.0",
+    "vite": "^7.3.6",
     "vitest": "^3.2.4"
   }
 }

@@ -134,3 +134,22 @@ export interface SnapshotStore {
   load(): SnapshotDatabase;
   save(database: SnapshotDatabase): void;
 }
+
+export interface DiskyRuntimeSettings {
+  default_ttl_seconds: number;
+  patrol_enabled: boolean;
+  container_actions_enabled: boolean;
+  container_memory_warning_percent: number;
+  container_memory_critical_percent: number;
+}
+
+export interface ResourceBinding {
+  id: string;
+  source_client_uuid: string;
+  provider: string;
+  provider_instance: string;
+  resource_id: string;
+  target_client_uuid: string;
+  created_at: string;
+  updated_at: string;
+}

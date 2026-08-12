@@ -204,12 +204,30 @@ describe("health summary HTTP route", () => {
 
 describe("operations HTTP routes", () => {
   it("registers admin-only alerts, patrol, actions, and settings routes", async () => {
-    for (const path of ["alerts", "actions", "patrol", "settings"]) {
+    for (const path of ["alerts", "actions", "patrol", "settings", "bindings"]) {
       expect((await route("GET", `/api/disky/v1/${path}`, {}, {})).statusCode).toBe(401);
     }
     expect((await route("GET", "/api/disky/v1/alerts", {}, adminContext())).statusCode).toBe(200);
     expect((await route("GET", "/api/disky/v1/patrol", {}, adminContext())).statusCode).toBe(200);
     expect((await route("GET", "/api/disky/v1/settings", {}, adminContext())).statusCode).toBe(200);
+  });
+
+  it("persists settings and resource bindings through admin-only APIs", async () => {
+    const settings = await route("PUT", "/api/disky/v1/settings", { patrol_enabled: false, container_memory_warning_percent: 75, container_memory_critical_percent: 90 }, adminContext());
+    expect(settings.statusCode).toBe(200);
+    expect(JSON.parse(settings.body).data).toMatchObject({ patrol_enabled: false, container_memory_warning_percent: 75 });
+
+    const binding = await route("POST", "/api/disky/v1/bindings", {
+      source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "tju-ev1",
+      resource_id: "proxmox.qemu:105", target_client_uuid: "guest-client",
+    }, adminContext());
+    expect(binding.statusCode).toBe(201);
+    const created = JSON.parse(binding.body).data;
+    const list = await route("GET", "/api/disky/v1/bindings", {}, adminContext());
+    expect(JSON.parse(list.body).data).toContainEqual(created);
+    expect((await route("DELETE", "/api/disky/v1/bindings", {}, adminContext(), { id: created.id })).statusCode).toBe(200);
+
+    await route("PUT", "/api/disky/v1/settings", { patrol_enabled: true, container_memory_warning_percent: 85, container_memory_critical_percent: 95 }, adminContext());
   });
 
   it("keeps container actions disabled by default", async () => {
@@ -220,7 +238,7 @@ describe("operations HTTP routes", () => {
   });
 
   it("submits only a validated fixed Docker command to the selected client", async () => {
-    runtime.config.container_actions_enabled = true;
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: true }, adminContext());
     await post(validSnapshot({
       provider_instance: "actions",
       resources: [{
@@ -237,11 +255,11 @@ describe("operations HTTP routes", () => {
       clients: ["client-actions"],
       command: expect.stringMatching(/^# disky-action-v1 [A-Za-z0-9_-]+\ndocker restart -- 0123456789abcdef0123456789abcdef$/),
     });
-    runtime.config.container_actions_enabled = false;
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: false }, adminContext());
   });
 
   it("rejects unsafe container identifiers before calling Komari exec", async () => {
-    runtime.config.container_actions_enabled = true;
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: true }, adminContext());
     const accepted = await post(validSnapshot({
       provider_instance: "unsafe-actions", snapshot_id: "unsafe-actions",
       resources: [{ id: "docker:container:unsafe", type: "docker.container", name: "unsafe", status: "running", attributes: { container_id: "abc; shutdown" }, metrics: {}, labels: {} }],
@@ -253,7 +271,7 @@ describe("operations HTTP routes", () => {
     }, adminContext());
     expect(response.statusCode).toBe(422);
     expect(runtime.call).not.toHaveBeenCalled();
-    runtime.config.container_actions_enabled = false;
+    await route("PUT", "/api/disky/v1/settings", { container_actions_enabled: false }, adminContext());
   });
 });
 
@@ -343,11 +361,12 @@ async function route(
   path: string,
   body: Record<string, unknown>,
   context: PluginRequest["context"],
+  query: Record<string, string> = {},
 ): Promise<ResponseCapture> {
   const handler = runtime.routes.get(`${method} ${path}`);
   if (!handler) throw new Error(`${method} ${path} route was not registered`);
   const response = new ResponseCapture();
-  await handler({ method, url: path, headers: {}, query: {}, body: method === "POST" ? JSON.stringify(body) : "", context }, response);
+  await handler({ method, url: path, headers: {}, query, body: new Set(["POST", "PUT"]).has(method) ? JSON.stringify(body) : "", context }, response);
   return response;
 }
 

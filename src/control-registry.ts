@@ -1,0 +1,99 @@
+import { randomUUID } from "node:crypto";
+import {
+  DEFAULT_RUNTIME_SETTINGS,
+  type ControlDatabase,
+  type JsonFileControlStore,
+} from "./control-store";
+import type { DiskyRuntimeSettings, ResourceBinding } from "./types";
+import { LIMITS } from "./validation";
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$/;
+
+export class ControlRegistry {
+  private database: ControlDatabase;
+
+  constructor(private readonly store: JsonFileControlStore, private readonly now = () => new Date()) {
+    this.database = store.load();
+  }
+
+  settings(): DiskyRuntimeSettings {
+    return { ...this.database.settings };
+  }
+
+  updateSettings(input: unknown): DiskyRuntimeSettings {
+    const value = object(input, "settings");
+    const allowed = new Set(Object.keys(DEFAULT_RUNTIME_SETTINGS));
+    for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown setting: ${key}`);
+    const current = this.database.settings;
+    const warning = integer(value.container_memory_warning_percent, current.container_memory_warning_percent, 1, 99);
+    const next: DiskyRuntimeSettings = {
+      default_ttl_seconds: integer(value.default_ttl_seconds, current.default_ttl_seconds, LIMITS.minTTLSeconds, LIMITS.maxTTLSeconds),
+      patrol_enabled: boolean(value.patrol_enabled, current.patrol_enabled),
+      container_actions_enabled: boolean(value.container_actions_enabled, current.container_actions_enabled),
+      container_memory_warning_percent: warning,
+      container_memory_critical_percent: integer(value.container_memory_critical_percent, current.container_memory_critical_percent, warning + 1, 100),
+    };
+    this.database.settings = next;
+    this.database.settings_initialized = true;
+    this.store.save(this.database);
+    return { ...next };
+  }
+
+  initialized(): boolean { return this.database.settings_initialized; }
+
+  bindings(): ResourceBinding[] {
+    return Object.values(this.database.bindings).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  bind(input: unknown): ResourceBinding {
+    const value = object(input, "binding");
+    const identity = {
+      source_client_uuid: identifier(value.source_client_uuid, "source_client_uuid"),
+      provider: identifier(value.provider, "provider"),
+      provider_instance: identifier(value.provider_instance, "provider_instance"),
+      resource_id: identifier(value.resource_id, "resource_id"),
+      target_client_uuid: identifier(value.target_client_uuid, "target_client_uuid"),
+    };
+    const existing = Object.values(this.database.bindings).find((item) =>
+      item.source_client_uuid === identity.source_client_uuid && item.provider === identity.provider &&
+      item.provider_instance === identity.provider_instance && item.resource_id === identity.resource_id);
+    const timestamp = this.now().toISOString();
+    const binding: ResourceBinding = existing
+      ? { ...existing, ...identity, updated_at: timestamp }
+      : { id: randomUUID(), ...identity, created_at: timestamp, updated_at: timestamp };
+    this.database.bindings[binding.id] = binding;
+    this.store.save(this.database);
+    return { ...binding };
+  }
+
+  remove(id: string): boolean {
+    if (!this.database.bindings[id]) return false;
+    delete this.database.bindings[id];
+    this.store.save(this.database);
+    return true;
+  }
+}
+
+function object(value: unknown, field: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${field} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function identifier(value: unknown, field: string): string {
+  if (typeof value !== "string" || !ID.test(value)) throw new Error(`${field} is invalid`);
+  return value;
+}
+
+function integer(value: unknown, fallback: number, minimum: number, maximum: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || Number(value) < minimum || Number(value) > maximum) {
+    throw new Error(`value must be an integer from ${minimum} to ${maximum}`);
+  }
+  return Number(value);
+}
+
+function boolean(value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") throw new Error("value must be boolean");
+  return value;
+}

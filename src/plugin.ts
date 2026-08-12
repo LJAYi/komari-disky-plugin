@@ -9,13 +9,17 @@ import { SnapshotRegistry, SnapshotRejectedError } from "./registry";
 import { ResourceHistoryStore } from "./history";
 import { JsonFileSnapshotStore } from "./storage";
 import { LIMITS, parseSnapshotInput, ValidationError } from "./validation";
+import { ControlRegistry } from "./control-registry";
+import { JsonFileControlStore } from "./control-store";
 
 let registry: SnapshotRegistry;
 let history: ResourceHistoryStore;
+let controls: ControlRegistry;
 const DISKY_ACTION_PREFIX = "# disky-action-v1 ";
 
 definePlugin({
   async load() {
+    controls = new ControlRegistry(new JsonFileControlStore(__storageDir__));
     const settings = await configuredSettings();
     registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__), undefined, {
       container_memory_warning_percent: settings.container_memory_warning_percent,
@@ -34,6 +38,10 @@ definePlugin({
     server.route("GET", "/api/disky/v1/patrol", patrolSummary);
     server.route("POST", "/api/disky/v1/patrol", patrolSummary);
     server.route("GET", "/api/disky/v1/settings", pluginSettings);
+    server.route("PUT", "/api/disky/v1/settings", updatePluginSettings);
+    server.route("GET", "/api/disky/v1/bindings", listBindings);
+    server.route("POST", "/api/disky/v1/bindings", createBinding);
+    server.route("DELETE", "/api/disky/v1/bindings", deleteBinding);
     server.route("GET", "/api/disky/v1/overview", (_request, response) => {
       noStore(response);
       jsonResponse(response, { ok: true, data: registry.overview() });
@@ -50,6 +58,31 @@ definePlugin({
     });
   },
 });
+
+function listBindings(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  jsonResponse(response, { ok: true, data: controls.bindings() });
+}
+
+function createBinding(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  try {
+    jsonResponse(response, { ok: true, data: controls.bind(JSON.parse(request.body || "{}")) }, 201);
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
+  }
+}
+
+function deleteBinding(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  const id = optionalIdentifierQuery(request.query.id);
+  if (!id) return void jsonResponse(response, { ok: false, error: "valid binding id required" }, 400);
+  if (!controls.remove(id)) return void jsonResponse(response, { ok: false, error: "binding not found" }, 404);
+  jsonResponse(response, { ok: true });
+}
 
 async function receiveSnapshot(request: PluginRequest, response: PluginResponse): Promise<void> {
   noStore(response);
@@ -248,6 +281,24 @@ async function pluginSettings(request: PluginRequest, response: PluginResponse):
   jsonResponse(response, { ok: true, data: await configuredSettings() });
 }
 
+async function updatePluginSettings(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  try {
+    const settings = controls.updateSettings(JSON.parse(request.body || "{}"));
+    registry.setHealthPolicy({
+      container_memory_warning_percent: settings.container_memory_warning_percent,
+      container_memory_critical_percent: settings.container_memory_critical_percent,
+    });
+    jsonResponse(response, { ok: true, data: settings });
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
+  }
+}
+
 function projectDiskyAction(task: unknown): Record<string, unknown> | null {
   if (!task || typeof task !== "object") return null;
   const record = task as Record<string, unknown>;
@@ -422,25 +473,21 @@ async function configuredDefaultTTL(): Promise<number> {
   return (await configuredSettings()).default_ttl_seconds;
 }
 
-interface DiskySettings {
-  default_ttl_seconds: number;
-  patrol_enabled: boolean;
-  container_actions_enabled: boolean;
-  container_memory_warning_percent: number;
-  container_memory_critical_percent: number;
-}
-
-async function configuredSettings(): Promise<DiskySettings> {
+async function configuredSettings() {
   const config = await server.getConfig<Record<string, unknown>>();
-  const warning = boundedSetting(config.container_memory_warning_percent, 85, 1, 99);
-  const critical = boundedSetting(config.container_memory_critical_percent, 95, warning + 1, 100);
-  return {
-    default_ttl_seconds: boundedSetting(config.default_ttl_seconds, 300, LIMITS.minTTLSeconds, LIMITS.maxTTLSeconds),
-    patrol_enabled: config.patrol_enabled !== false,
-    container_actions_enabled: config.container_actions_enabled === true,
+  const persisted = controls.settings();
+  // Managed Komari configuration seeds existing v0.1 installations. After an
+  // operator updates settings through Disky, the persisted values are the
+  // runtime authority and survive plugin reloads and package upgrades.
+  if (controls.initialized()) return persisted;
+  const warning = boundedSetting(config.container_memory_warning_percent, persisted.container_memory_warning_percent, 1, 99);
+  return controls.updateSettings({
+    default_ttl_seconds: boundedSetting(config.default_ttl_seconds, persisted.default_ttl_seconds, LIMITS.minTTLSeconds, LIMITS.maxTTLSeconds),
+    patrol_enabled: config.patrol_enabled ?? persisted.patrol_enabled,
+    container_actions_enabled: config.container_actions_enabled ?? persisted.container_actions_enabled,
     container_memory_warning_percent: warning,
-    container_memory_critical_percent: critical,
-  };
+    container_memory_critical_percent: boundedSetting(config.container_memory_critical_percent, persisted.container_memory_critical_percent, warning + 1, 100),
+  });
 }
 
 function boundedSetting(value: unknown, fallback: number, minimum: number, maximum: number): number {

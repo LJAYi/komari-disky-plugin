@@ -49,9 +49,15 @@ export class SnapshotRegistry {
   constructor(
     private readonly store: SnapshotStore,
     private readonly now: () => Date = () => new Date(),
-    private readonly policy: HealthPolicy = DEFAULT_HEALTH_POLICY,
+    private policy: HealthPolicy = DEFAULT_HEALTH_POLICY,
   ) {
     this.database = normalizeDatabase(store.load());
+  }
+
+  setHealthPolicy(policy: HealthPolicy): void {
+    this.policy = policy;
+    this.reconcileAlerts(this.now());
+    this.persist();
   }
 
   apply(sourceClientUUID: string, input: ResourceSnapshotInput, defaultTTLSeconds: number): ApplyResult {
