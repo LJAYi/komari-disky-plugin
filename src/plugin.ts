@@ -18,6 +18,7 @@ let history: ResourceHistoryStore;
 let controls: ControlRegistry;
 let backups: BackupManager;
 const DISKY_ACTION_PREFIX = "# disky-action-v1 ";
+const MAX_SNAPSHOT_BODY_BYTES = 4 * 1024 * 1024;
 
 definePlugin({
   async load() {
@@ -48,6 +49,7 @@ definePlugin({
     server.route("DELETE", "/api/disky/v1/bindings", deleteBinding);
     server.route("GET", "/api/disky/v1/backup", createBackup);
     server.route("POST", "/api/disky/v1/restore", restoreBackup);
+    server.route("GET", "/api/disky/v1/clients", listClients);
     server.route("GET", "/api/disky/v1/overview", (_request, response) => {
       noStore(response);
       jsonResponse(response, { ok: true, data: registry.overview() });
@@ -95,11 +97,24 @@ function listBindings(request: PluginRequest, response: PluginResponse): void {
   jsonResponse(response, { ok: true, data: controls.bindings() });
 }
 
-function createBinding(request: PluginRequest, response: PluginResponse): void {
+async function createBinding(request: PluginRequest, response: PluginResponse): Promise<void> {
   noStore(response);
   if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
   try {
-    jsonResponse(response, { ok: true, data: controls.bind(JSON.parse(request.body || "{}")) }, 201);
+    const input = JSON.parse(request.body || "{}") as Record<string, unknown>;
+    const source = registry.list({
+      source_client_uuid: typeof input.source_client_uuid === "string" ? input.source_client_uuid : "",
+      provider: typeof input.provider === "string" ? input.provider : "",
+      provider_instance: typeof input.provider_instance === "string" ? input.provider_instance : "",
+    })[0];
+    if (!source?.resources.some((resource) => resource.id === input.resource_id)) {
+      return void jsonResponse(response, { ok: false, error: "binding source resource not found" }, 404);
+    }
+    const clients = normalizeClients(await server.call<unknown>("admin:listClients"));
+    if (!clients.some((client) => client.uuid === input.target_client_uuid)) {
+      return void jsonResponse(response, { ok: false, error: "binding target client not found" }, 404);
+    }
+    jsonResponse(response, { ok: true, data: controls.bind(input) }, 201);
   } catch (error) {
     jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
   }
@@ -119,6 +134,10 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
   const clientUUID = agentClientUUID(request);
   if (!clientUUID) {
     jsonResponse(response, { ok: false, error: "agent authentication required" }, 401);
+    return;
+  }
+  if (Buffer.byteLength(request.body || "", "utf8") > MAX_SNAPSHOT_BODY_BYTES) {
+    jsonResponse(response, { ok: false, error: "snapshot body exceeds 4 MiB" }, 413);
     return;
   }
 
@@ -167,6 +186,23 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
     console.error(`disky: snapshot ingest failed: ${errorMessage(error)}`);
     jsonResponse(response, { ok: false, error: "snapshot ingest failed" }, 500);
   }
+}
+
+async function listClients(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  try {
+    const clients = normalizeClients(await server.call<unknown>("admin:listClients"));
+    jsonResponse(response, { ok: true, data: clients.map((client) => ({ uuid: client.uuid, name: client.name })) });
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, 502);
+  }
+}
+
+function normalizeClients(value: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+  if (value && typeof value === "object") return Object.values(value).filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+  return [];
 }
 
 function resourceHistory(request: PluginRequest, response: PluginResponse): void {
@@ -530,8 +566,7 @@ function agentClientUUID(request: PluginRequest): string | undefined {
 
 function isAdmin(request: PluginRequest): boolean {
   const principal = request.context?.principal;
-  return principal?.type === "user" || principal?.type === "api_key" ||
-    principal?.roles?.includes("admin") === true;
+  return principal?.roles?.includes("admin") === true || request.context?.role === "admin";
 }
 
 function adminActor(request: PluginRequest): string {

@@ -161,7 +161,7 @@ describe("SnapshotRegistry", () => {
     expect(registry.health().issues.find((issue) => issue.code === "collection_failed")?.message).toContain("container-stats");
   });
 
-	it("surfaces Linux hardware reliability failures", () => {
+  it("surfaces Linux hardware reliability failures", () => {
 	  const registry = new SnapshotRegistry(new MemoryStore(), () => new Date("2026-08-03T00:00:00Z"));
 	  registry.apply("client-a", parseSnapshotInput(validSnapshot({ resources: [
 		{ id: "edac", type: "hardware.reliability", name: "UMC0", status: "warning", attributes: { kind: "edac", category: "reliability.ecc" }, metrics: { "ecc.correctable_errors": 2 } },
@@ -169,7 +169,39 @@ describe("SnapshotRegistry", () => {
 	  ] })), 300);
 	  expect(registry.health()).toMatchObject({ warning: 1, critical: 1 });
 	  expect(registry.health().issues.every((issue) => issue.code === "hardware_alarm")).toBe(true);
-	});
+  });
+
+  it("keeps manual resolution until the condition clears and reopens only after recurrence", () => {
+    let now = new Date("2026-08-03T00:00:00Z");
+    const store = new MemoryStore();
+    const registry = new SnapshotRegistry(store, () => now);
+    const unhealthy = [{ id: "bad", type: "docker.container", name: "bad", status: "running", attributes: { health: "unhealthy" } }];
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ resources: unhealthy })), 300);
+    const id = registry.alerts()[0].id;
+    registry.updateAlert(id, "resolve", "admin");
+    expect(registry.alerts()[0]).toMatchObject({ status: "resolved", resolution: "manual", occurrences: 1 });
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ snapshot_id: "still-bad", sequence: 2, resources: unhealthy })), 300);
+    expect(registry.alerts()[0]).toMatchObject({ status: "resolved", resolution: "manual", occurrences: 1 });
+    now = new Date("2026-08-03T00:01:00Z");
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ snapshot_id: "cleared", sequence: 3, resources: [] })), 300);
+    expect(registry.alerts()[0].condition_cleared_at).toBeTruthy();
+    now = new Date("2026-08-03T00:02:00Z");
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ snapshot_id: "bad-again", sequence: 4, resources: unhealthy })), 300);
+    expect(registry.alerts()[0]).toMatchObject({ status: "active", occurrences: 2 });
+  });
+
+  it("automatically resolves acknowledged and silenced alerts after the condition clears", () => {
+    let now = new Date("2026-08-03T00:00:00Z");
+    const registry = new SnapshotRegistry(new MemoryStore(), () => now);
+    const unhealthy = [{ id: "bad", type: "docker.container", status: "running", attributes: { health: "unhealthy" } }];
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ resources: unhealthy })), 300);
+    const id = registry.alerts()[0].id;
+    registry.updateAlert(id, "acknowledge", "admin");
+    registry.updateAlert(id, "silence", "admin", "2026-08-03T01:00:00Z");
+    now = new Date("2026-08-03T00:01:00Z");
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ snapshot_id: "clear", sequence: 2, resources: [] })), 300);
+    expect(registry.alerts()[0]).toMatchObject({ status: "resolved", resolution: "automatic" });
+  });
 });
 
 function expectRejection(action: () => unknown, reason: string): void {

@@ -176,7 +176,7 @@ export class SnapshotRegistry {
   }
 
   alerts(): AlertRecord[] {
-    this.reconcileAlerts(this.now());
+    if (this.reconcileAlerts(this.now())) this.persist();
     return Object.values(this.database.alerts)
       .sort((left, right) => Number(right.status === "active") - Number(left.status === "active") ||
         Date.parse(right.last_seen) - Date.parse(left.last_seen));
@@ -246,7 +246,7 @@ export class SnapshotRegistry {
     return removed;
   }
 
-  private reconcileAlerts(now: Date): void {
+  private reconcileAlerts(now: Date): boolean {
     const issues = Object.values(this.database.snapshots).flatMap((snapshot) =>
       snapshotHealthIssues(snapshot, now, this.policy),
     );
@@ -267,27 +267,39 @@ export class SnapshotRegistry {
         changed = true;
         continue;
       }
-      const reactivated = existing.status === "resolved";
+      const reactivated = existing.status === "resolved" && Boolean(existing.condition_cleared_at);
       const silenceExpired = existing.status === "silenced" && Date.parse(existing.silenced_until || "") <= now.getTime();
       if (reactivated || silenceExpired) existing.status = "active";
       existing.last_seen = now.toISOString();
       existing.severity = issue.severity;
       existing.message = issue.message;
       existing.observed_at = issue.observed_at;
-      delete existing.resolved_at;
-      delete existing.resolution;
-      if (reactivated) existing.occurrences += 1;
+      if (reactivated) {
+        delete existing.resolved_at;
+        delete existing.resolution;
+        delete existing.condition_cleared_at;
+        existing.occurrences += 1;
+      }
       changed = true;
     }
     for (const [fingerprint, alert] of Object.entries(this.database.alerts)) {
-      if (alert.status !== "active" || active.has(fingerprint)) continue;
-      alert.status = "resolved";
-      alert.resolved_at = now.toISOString();
-      alert.resolution = "automatic";
-      alert.last_seen = now.toISOString();
-      changed = true;
+      if (active.has(fingerprint)) continue;
+      if (alert.status === "resolved") {
+        if (!alert.condition_cleared_at) {
+          alert.condition_cleared_at = now.toISOString();
+          changed = true;
+        }
+      } else {
+        alert.status = "resolved";
+        alert.resolved_at = now.toISOString();
+        alert.resolution = "automatic";
+        alert.condition_cleared_at = now.toISOString();
+        alert.last_seen = now.toISOString();
+        changed = true;
+      }
     }
     if (changed) this.database.alerts = trimAlerts(this.database.alerts);
+    return changed;
   }
 
   private assertScopeCapacity(sourceClientUUID: string): void {

@@ -59,8 +59,7 @@ Malformed JSON returns `400`; schema or relationship-reference errors return
 `422`; stale, retired, or conflicting uploads return `409`; and a non-identity
 `Content-Encoding` returns `415`.
 
-The plugin page keeps the public view limited to aggregate counts. When opened
-by an administrator, it additionally shows searchable snapshot summaries and
+The plugin's full React page is administrator-only and shows searchable snapshot summaries and
 provider workspaces. Docker views cover hosts, containers, Compose, Swarm,
 images, volumes, storage usage, and networks. Proxmox views cover nodes,
 VM/LXC guests, storage, physical disks/SMART, ZFS pools, and node network
@@ -78,7 +77,7 @@ behind Komari administrator authentication; only aggregate counts are public.
 
 ## Limits and persistence
 
-- HTTP request body: 4 MiB (enforced by Komari before the handler runs);
+- snapshot body: 4 MiB (enforced by the handler); plugin restore requests may be up to 32 MiB;
 - compressed request bodies are rejected; agents must send identity encoding;
 - resources: 5,000 per snapshot;
 - relationships: 10,000 per snapshot, with both endpoints in the same snapshot;
@@ -97,9 +96,10 @@ behind Komari administrator authentication; only aggregate counts are public.
   and returns at most 160 points per resource;
 - state is atomically written under Komari's plugin-scoped `__storageDir__`.
 
-Only `node` (for the scoped persistent directory) and `allowRoutes` permissions
-are requested. The plugin does not request hooks, HTML injection, command
-execution, local listeners, system RPC, or all-files access.
+The plugin requests `node` for its scoped persistent directory, `allowRoutes`
+for authenticated HTTP integration, and `allowSystemRPC` for Komari client
+identity lookup and explicitly enabled Docker actions. It does not request
+hooks, HTML injection, local listeners, or all-files access.
 
 ## Development
 
@@ -125,9 +125,10 @@ package, and plugin manifest versions match before creating the GitHub release.
 ## Status
 
 The snapshot schema remains deliberately generic while the bundled page adds
-provider-specific views. Binding management and user-defined alert rules remain
-future work. Extended resource history is deliberately bounded and separate from
-Komari's native host metric store.
+provider-specific views. v0.2 adds persistent resource bindings, alert
+lifecycle controls, guarded Docker actions with an audit log, and backup and
+restore. Extended resource history remains deliberately bounded and separate
+from Komari's native host metric store.
 
 ## License and attribution
 

@@ -16,7 +16,7 @@ export interface Resource { id: string; type: string; name?: string; status?: st
 export interface Relationship { source:string; target:string; type:string; attributes?:Record<string,unknown> }
 export interface Snapshot { source_client_uuid:string; provider:string; provider_instance:string; collected_at:string; received_at:string; expires_at:string; stale:boolean; resources:Resource[]; relationships:Relationship[] }
 export interface SnapshotSummary extends Omit<Snapshot,"resources"|"relationships"> { generation_id:string; sequence:number; resource_count:number; relationship_count:number; resource_types:Record<string,number> }
-export interface Client { uuid:string; name:string; [key:string]:unknown }
+export interface Client { uuid:string; name?:string; [key:string]:unknown }
 export interface HealthIssue { code:string; severity:"warning"|"critical"; source_client_uuid:string; provider:string; provider_instance:string; resource_id?:string; resource_name?:string; message:string; observed_at:string }
 export interface HealthSummary { status:"healthy"|"warning"|"critical"; warning:number; critical:number; issues:HealthIssue[]; generated_at:string }
 export interface Binding { id:string; source_client_uuid:string; provider:string; provider_instance:string; resource_id:string; target_client_uuid:string; created_at:string; updated_at:string }

@@ -12,7 +12,7 @@ export async function packPlugin(root = process.cwd()) {
     throw new Error(`package version ${packageJSON.version} does not match manifest ${manifest.version}`);
   }
 
-  const paths = new Set(["komari-plugin.json", manifest.entry || "script.js"]);
+  const paths = new Set(["komari-plugin.json", manifest.entry || "script.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]);
   if (manifest.icon) paths.add(manifest.icon);
   for (const page of manifest.pages || []) {
     if ((page.type || "iframe") === "iframe" && page.file) {

@@ -19,6 +19,6 @@ last successful result and marks it stale. URL state owns navigation and
 filters; local component state owns disclosures and drawers. Resource identity
 always uses stable IDs rather than row indexes or display names.
 
-The current `pages/index.html` remains the default page during the migration.
-The React build is initially exposed as `pages/react.html`. It becomes the
-default only after feature parity and test-environment acceptance.
+The React build at `pages/react/index.html` is the default administrator page.
+The previous implementation remains available as an administrator-only legacy
+fallback while v0.2 completes test-environment acceptance.

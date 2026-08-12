@@ -101,6 +101,7 @@ export interface AlertRecord extends HealthIssue {
   silenced_until?: string;
   silenced_by?: string;
   resolution?: "automatic" | "manual";
+  condition_cleared_at?: string;
 }
 
 export interface HealthPolicy {

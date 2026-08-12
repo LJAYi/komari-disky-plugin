@@ -17,7 +17,7 @@
     "node": true,
     "allowRoutes": true,
     "allowSystemRPC": true,
-    "maxHTTPBodyBytes": 4194304,
+    "maxHTTPBodyBytes": 33554432,
     "timeout": 10
   },
   "configuration": {
@@ -76,7 +76,7 @@
         "zh-CN": "Disky 资源",
         "en": "Disky Resources"
       },
-      "visibility": "public"
+      "visibility": "admin"
     },
     {
       "file": "pages/index.html",

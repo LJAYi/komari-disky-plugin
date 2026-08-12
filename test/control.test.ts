@@ -24,7 +24,7 @@ describe("Disky control state", () => {
   it("creates stable resource bindings and updates the target without duplication", () => {
     const directory = temporaryDirectory();
     const registry = new ControlRegistry(new JsonFileControlStore(directory), () => new Date("2026-08-12T00:00:00Z"));
-    const input = { source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "tju-ev1", resource_id: "proxmox.qemu:105", target_client_uuid: "guest-client" };
+    const input = { source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "site-a", resource_id: "proxmox.qemu:105", target_client_uuid: "guest-client" };
     const first = registry.bind(input);
     const updated = registry.bind({ ...input, target_client_uuid: "renamed-client" });
     expect(updated.id).toBe(first.id);

@@ -210,6 +210,10 @@ describe("operations HTTP routes", () => {
     expect((await route("GET", "/api/disky/v1/alerts", {}, adminContext())).statusCode).toBe(200);
     expect((await route("GET", "/api/disky/v1/patrol", {}, adminContext())).statusCode).toBe(200);
     expect((await route("GET", "/api/disky/v1/settings", {}, adminContext())).statusCode).toBe(200);
+    const ordinaryUser = { principal: { type: "user" as const, user_uuid: "viewer", roles: ["user"] } };
+    const ordinaryKey = { principal: { type: "api_key" as const, roles: ["api"] } };
+    expect((await route("GET", "/api/disky/v1/settings", {}, ordinaryUser)).statusCode).toBe(401);
+    expect((await route("GET", "/api/disky/v1/settings", {}, ordinaryKey)).statusCode).toBe(401);
   });
 
   it("persists settings and resource bindings through admin-only APIs", async () => {
@@ -217,8 +221,13 @@ describe("operations HTTP routes", () => {
     expect(settings.statusCode).toBe(200);
     expect(JSON.parse(settings.body).data).toMatchObject({ patrol_enabled: false, container_memory_warning_percent: 75 });
 
+    await post(validSnapshot({
+      provider: "proxmox", provider_instance: "site-a", snapshot_id: "binding-source",
+      resources: [{ id: "proxmox.qemu:105", type: "proxmox.qemu", name: "guest-105", attributes: {}, metrics: {}, labels: {} }],
+    }), agentContext("pve-client"));
+    runtime.call.mockResolvedValueOnce([{ uuid: "guest-client", name: "Guest" }]);
     const binding = await route("POST", "/api/disky/v1/bindings", {
-      source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "tju-ev1",
+      source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "site-a",
       resource_id: "proxmox.qemu:105", target_client_uuid: "guest-client",
     }, adminContext());
     expect(binding.statusCode).toBe(201);
@@ -226,6 +235,13 @@ describe("operations HTTP routes", () => {
     const list = await route("GET", "/api/disky/v1/bindings", {}, adminContext());
     expect(JSON.parse(list.body).data).toContainEqual(created);
     expect((await route("DELETE", "/api/disky/v1/bindings", {}, adminContext(), { id: created.id })).statusCode).toBe(200);
+
+    runtime.call.mockResolvedValueOnce([{ uuid: "another-client" }]);
+    const missingTarget = await route("POST", "/api/disky/v1/bindings", {
+      source_client_uuid: "pve-client", provider: "proxmox", provider_instance: "site-a",
+      resource_id: "proxmox.qemu:105", target_client_uuid: "guest-client",
+    }, adminContext());
+    expect(missingTarget.statusCode).toBe(404);
 
     await route("PUT", "/api/disky/v1/settings", { patrol_enabled: true, container_memory_warning_percent: 85, container_memory_critical_percent: 95 }, adminContext());
   });
