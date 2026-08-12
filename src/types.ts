@@ -91,11 +91,16 @@ export interface HealthIssue {
 export interface AlertRecord extends HealthIssue {
   id: string;
   fingerprint: string;
-  status: "active" | "resolved";
+  status: "active" | "acknowledged" | "silenced" | "resolved";
   first_seen: string;
   last_seen: string;
   resolved_at?: string;
   occurrences: number;
+  acknowledged_at?: string;
+  acknowledged_by?: string;
+  silenced_until?: string;
+  silenced_by?: string;
+  resolution?: "automatic" | "manual";
 }
 
 export interface HealthPolicy {

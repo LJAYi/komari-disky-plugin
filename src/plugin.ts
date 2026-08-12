@@ -33,6 +33,7 @@ definePlugin({
     server.route("GET", "/api/disky/v1/history", resourceHistory);
     server.route("GET", "/api/disky/v1/health", healthSummary);
     server.route("GET", "/api/disky/v1/alerts", listAlerts);
+    server.route("PATCH", "/api/disky/v1/alerts", updateAlert);
     server.route("GET", "/api/disky/v1/actions", listActions);
     server.route("POST", "/api/disky/v1/actions", createAction);
     server.route("GET", "/api/disky/v1/patrol", patrolSummary);
@@ -170,11 +171,31 @@ function listAlerts(request: PluginRequest, response: PluginResponse): void {
     data: alerts,
     summary: {
       active: alerts.filter((alert) => alert.status === "active").length,
+      acknowledged: alerts.filter((alert) => alert.status === "acknowledged").length,
+      silenced: alerts.filter((alert) => alert.status === "silenced").length,
       resolved: alerts.filter((alert) => alert.status === "resolved").length,
-      warning: alerts.filter((alert) => alert.status === "active" && alert.severity === "warning").length,
-      critical: alerts.filter((alert) => alert.status === "active" && alert.severity === "critical").length,
+      warning: alerts.filter((alert) => alert.status !== "resolved" && alert.status !== "silenced" && alert.severity === "warning").length,
+      critical: alerts.filter((alert) => alert.status !== "resolved" && alert.status !== "silenced" && alert.severity === "critical").length,
     },
   });
+}
+
+function updateAlert(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+  try {
+    const body = JSON.parse(request.body || "{}") as Record<string, unknown>;
+    const id = typeof body.id === "string" ? body.id : "";
+    const action = typeof body.action === "string" ? body.action : "";
+    if (!id || !new Set(["acknowledge", "silence", "unsilence", "resolve"]).has(action)) {
+      return void jsonResponse(response, { ok: false, error: "invalid alert update" }, 400);
+    }
+    const alert = registry.updateAlert(id, action as "acknowledge" | "silence" | "unsilence" | "resolve", adminActor(request), typeof body.until === "string" ? body.until : undefined);
+    if (!alert) return void jsonResponse(response, { ok: false, error: "alert not found" }, 404);
+    jsonResponse(response, { ok: true, data: alert });
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
+  }
 }
 
 async function listActions(request: PluginRequest, response: PluginResponse): Promise<void> {
@@ -467,6 +488,13 @@ function isAdmin(request: PluginRequest): boolean {
   const principal = request.context?.principal;
   return principal?.type === "user" || principal?.type === "api_key" ||
     principal?.roles?.includes("admin") === true;
+}
+
+function adminActor(request: PluginRequest): string {
+  const principal = request.context?.principal;
+  if (principal?.type === "user") return principal.user_uuid || "admin";
+  if (principal?.type === "api_key") return "api_key";
+  return "admin";
 }
 
 async function configuredDefaultTTL(): Promise<number> {

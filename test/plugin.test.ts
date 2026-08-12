@@ -230,6 +230,22 @@ describe("operations HTTP routes", () => {
     await route("PUT", "/api/disky/v1/settings", { patrol_enabled: true, container_memory_warning_percent: 85, container_memory_critical_percent: 95 }, adminContext());
   });
 
+  it("supports acknowledgement, silence, and manual alert resolution", async () => {
+    await post(validSnapshot({
+      provider_instance: "alert-life", snapshot_id: "alert-life",
+      resources: [{ id: "docker:container:bad", type: "docker.container", name: "bad", status: "running", attributes: { health: "unhealthy" }, metrics: {}, labels: {} }],
+    }), agentContext("client-alert-life"));
+    const listed = await route("GET", "/api/disky/v1/alerts", {}, adminContext());
+    const alert = JSON.parse(listed.body).data.find((item: { resource_id?: string }) => item.resource_id === "docker:container:bad");
+    expect(alert).toBeTruthy();
+    const acknowledged = await route("PATCH", "/api/disky/v1/alerts", { id: alert.id, action: "acknowledge" }, adminContext());
+    expect(JSON.parse(acknowledged.body).data.status).toBe("acknowledged");
+    const silenced = await route("PATCH", "/api/disky/v1/alerts", { id: alert.id, action: "silence", until: new Date(Date.now() + 60_000).toISOString() }, adminContext());
+    expect(JSON.parse(silenced.body).data.status).toBe("silenced");
+    const resolved = await route("PATCH", "/api/disky/v1/alerts", { id: alert.id, action: "resolve" }, adminContext());
+    expect(JSON.parse(resolved.body).data).toMatchObject({ status: "resolved", resolution: "manual" });
+  });
+
   it("keeps container actions disabled by default", async () => {
     const response = await route("POST", "/api/disky/v1/actions", {
       action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
@@ -366,7 +382,7 @@ async function route(
   const handler = runtime.routes.get(`${method} ${path}`);
   if (!handler) throw new Error(`${method} ${path} route was not registered`);
   const response = new ResponseCapture();
-  await handler({ method, url: path, headers: {}, query, body: new Set(["POST", "PUT"]).has(method) ? JSON.stringify(body) : "", context }, response);
+  await handler({ method, url: path, headers: {}, query, body: new Set(["POST", "PUT", "PATCH"]).has(method) ? JSON.stringify(body) : "", context }, response);
   return response;
 }
 

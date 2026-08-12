@@ -182,6 +182,37 @@ export class SnapshotRegistry {
         Date.parse(right.last_seen) - Date.parse(left.last_seen));
   }
 
+  updateAlert(id: string, action: "acknowledge" | "silence" | "unsilence" | "resolve", actor: string, until?: string): AlertRecord | undefined {
+    const alert = this.database.alerts[id];
+    if (!alert) return undefined;
+    const timestamp = this.now().toISOString();
+    if (action === "acknowledge") {
+      if (alert.status === "resolved") throw new Error("resolved alert cannot be acknowledged");
+      alert.status = "acknowledged";
+      alert.acknowledged_at = timestamp;
+      alert.acknowledged_by = actor;
+    } else if (action === "silence") {
+      const parsed = Date.parse(until || "");
+      if (!Number.isFinite(parsed) || parsed <= this.now().getTime() || parsed > this.now().getTime() + 30 * 24 * 60 * 60 * 1000) {
+        throw new Error("silence expiry must be within the next 30 days");
+      }
+      alert.status = "silenced";
+      alert.silenced_until = new Date(parsed).toISOString();
+      alert.silenced_by = actor;
+    } else if (action === "unsilence") {
+      alert.status = "active";
+      delete alert.silenced_until;
+      delete alert.silenced_by;
+    } else {
+      alert.status = "resolved";
+      alert.resolved_at = timestamp;
+      alert.resolution = "manual";
+    }
+    alert.last_seen = timestamp;
+    this.persist();
+    return { ...alert };
+  }
+
   summaries(filter: Partial<SnapshotScope> = {}): SnapshotSummary[] {
     return this.list(filter).map((snapshot) => ({
       source_client_uuid: snapshot.source_client_uuid,
@@ -237,12 +268,14 @@ export class SnapshotRegistry {
         continue;
       }
       const reactivated = existing.status === "resolved";
-      existing.status = "active";
+      const silenceExpired = existing.status === "silenced" && Date.parse(existing.silenced_until || "") <= now.getTime();
+      if (reactivated || silenceExpired) existing.status = "active";
       existing.last_seen = now.toISOString();
       existing.severity = issue.severity;
       existing.message = issue.message;
       existing.observed_at = issue.observed_at;
       delete existing.resolved_at;
+      delete existing.resolution;
       if (reactivated) existing.occurrences += 1;
       changed = true;
     }
@@ -250,6 +283,7 @@ export class SnapshotRegistry {
       if (alert.status !== "active" || active.has(fingerprint)) continue;
       alert.status = "resolved";
       alert.resolved_at = now.toISOString();
+      alert.resolution = "automatic";
       alert.last_seen = now.toISOString();
       changed = true;
     }
