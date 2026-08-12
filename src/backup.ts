@@ -22,7 +22,7 @@ export class BackupManager {
     return { format: "komari-disky-backup", schema_version: 1, created_at: this.now().toISOString(), files };
   }
 
-  restore(input: unknown): void {
+  restore(input: unknown, validate?: (directory: string) => void): void {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("backup must be an object");
     const backup = input as Partial<DiskyBackup>;
     if (backup.format !== "komari-disky-backup" || backup.schema_version !== 1 || !backup.files || typeof backup.files !== "object") {
@@ -44,6 +44,7 @@ export class BackupManager {
         originals.set(name, fs.existsSync(target) ? fs.readFileSync(target) : null);
         if (files[name] !== null) fs.writeFileSync(path.join(restoreDirectory, name), `${JSON.stringify(files[name])}\n`, { mode: 0o600 });
       }
+      validate?.(restoreDirectory);
       try {
         for (const name of FILES) {
           const target = path.join(this.directory, name);

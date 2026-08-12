@@ -22,6 +22,8 @@ describe("Disky backup and restore", () => {
       expect(() => manager.restore({ ...backup, files: { ...backup.files, "secret.txt": {} } })).toThrow(/unsupported file/);
       expect(() => manager.restore({ ...backup, files: { ...backup.files, "control-v1.json": { schema_version: 1 } } })).toThrow(/invalid structure/);
       expect(() => manager.restore({ ...backup, files: { "control-v1.json": values["control-v1.json"] } })).toThrow(/missing required file/);
+      expect(() => manager.restore(backup, () => { throw new Error("dry-run rejected"); })).toThrow(/dry-run rejected/);
+      expect(JSON.parse(readFileSync(join(directory, "control-v1.json"), "utf8")).settings_initialized).toBe(true);
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 });

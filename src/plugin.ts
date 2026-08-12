@@ -77,7 +77,7 @@ async function restoreBackup(request: PluginRequest, response: PluginResponse): 
   noStore(response);
   if (!isAdmin(request)) return void jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
   try {
-    backups.restore(JSON.parse(request.body || "{}"));
+    backups.restore(JSON.parse(request.body || "{}"), validateRestoredStores);
     controls = new ControlRegistry(new JsonFileControlStore(__storageDir__));
     const settings = await configuredSettings();
     registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__), undefined, {
@@ -89,6 +89,16 @@ async function restoreBackup(request: PluginRequest, response: PluginResponse): 
   } catch (error) {
     jsonResponse(response, { ok: false, error: errorMessage(error) }, error instanceof SyntaxError ? 400 : 422);
   }
+}
+
+function validateRestoredStores(directory: string): void {
+  const candidateControls = new ControlRegistry(new JsonFileControlStore(directory));
+  const candidateSettings = candidateControls.settings();
+  new SnapshotRegistry(new JsonFileSnapshotStore(directory), undefined, {
+    container_memory_warning_percent: candidateSettings.container_memory_warning_percent,
+    container_memory_critical_percent: candidateSettings.container_memory_critical_percent,
+  });
+  new ResourceHistoryStore(directory);
 }
 
 function listBindings(request: PluginRequest, response: PluginResponse): void {

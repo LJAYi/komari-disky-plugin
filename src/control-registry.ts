@@ -26,12 +26,14 @@ export class ControlRegistry {
     for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown setting: ${key}`);
     const current = this.database.settings;
     const warning = integer(value.container_memory_warning_percent, current.container_memory_warning_percent, 1, 99);
+    const critical = integer(value.container_memory_critical_percent, current.container_memory_critical_percent, 2, 100);
+    if (warning >= critical) throw new Error("memory warning threshold must be lower than critical threshold");
     const next: DiskyRuntimeSettings = {
       default_ttl_seconds: integer(value.default_ttl_seconds, current.default_ttl_seconds, LIMITS.minTTLSeconds, LIMITS.maxTTLSeconds),
       patrol_enabled: boolean(value.patrol_enabled, current.patrol_enabled),
       container_actions_enabled: boolean(value.container_actions_enabled, current.container_actions_enabled),
       container_memory_warning_percent: warning,
-      container_memory_critical_percent: integer(value.container_memory_critical_percent, current.container_memory_critical_percent, warning + 1, 100),
+      container_memory_critical_percent: critical,
     };
     this.database.settings = next;
     this.database.settings_initialized = true;

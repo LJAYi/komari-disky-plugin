@@ -19,6 +19,8 @@ describe("Disky control state", () => {
     expect(reloaded.initialized()).toBe(true);
     expect(reloaded.settings()).toMatchObject({ container_actions_enabled: false, container_memory_warning_percent: 80, container_memory_critical_percent: 90 });
     expect(() => registry.updateSettings({ container_memory_warning_percent: 95, container_memory_critical_percent: 90 })).toThrow();
+    expect(() => registry.updateSettings({ container_memory_warning_percent: 96 })).toThrow(/lower than critical/);
+    expect(() => registry.updateSettings({ container_memory_critical_percent: 75 })).toThrow(/lower than critical/);
   });
 
   it("creates stable resource bindings and updates the target without duplication", () => {
