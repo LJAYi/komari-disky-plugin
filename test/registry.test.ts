@@ -80,7 +80,7 @@ describe("SnapshotRegistry", () => {
     })), 300), "retired");
   });
 
-  it("marks expired snapshots stale and removes them only after seven more days", () => {
+  it("marks expired snapshots stale and removes them after one day", () => {
     let now = new Date("2026-08-03T00:00:00Z");
     const registry = new SnapshotRegistry(new MemoryStore(), () => now);
     registry.apply("client-a", parseSnapshotInput(validSnapshot({ ttl_seconds: 30 })), 300);
@@ -89,7 +89,7 @@ describe("SnapshotRegistry", () => {
     expect(registry.list()).toHaveLength(1);
     expect(registry.list()[0].stale).toBe(true);
     expect(registry.overview().stale).toBe(1);
-    now = new Date("2026-08-10T00:00:31Z");
+    now = new Date("2026-08-04T00:00:31Z");
     expect(registry.pruneExpired()).toBe(1);
     expect(registry.list()).toHaveLength(0);
   });
@@ -119,12 +119,16 @@ describe("SnapshotRegistry", () => {
           id: "service-a", type: "docker.swarm.service", name: "api",
           metrics: { "tasks.running": 1, "tasks.desired": 2 },
         },
+        {
+          id: "sensor-a", type: "hardware.sensor", name: "CPU Fan", status: "critical",
+          attributes: { kind: "fan" }, metrics: { "fault.active": 1 },
+        },
       ],
     })), 300);
 
-    expect(registry.health()).toMatchObject({ status: "critical", critical: 1, warning: 2 });
+    expect(registry.health()).toMatchObject({ status: "critical", critical: 2, warning: 2 });
     expect(registry.health().issues.map((issue) => issue.code)).toEqual([
-      "smart_failed", "swarm_replicas", "storage_pressure",
+      "hardware_alarm", "smart_failed", "swarm_replicas", "storage_pressure",
     ]);
   });
 
@@ -146,6 +150,26 @@ describe("SnapshotRegistry", () => {
     expect(registry.health()).toMatchObject({ status: "critical", warning: 0, critical: 1 });
     expect(registry.health().issues[0].code).toBe("provider_missing");
   });
+
+  it("surfaces partial collection failures and SMART fallback details", () => {
+    const registry = new SnapshotRegistry(new MemoryStore(), () => new Date("2026-08-03T00:00:00Z"));
+    registry.apply("client-a", parseSnapshotInput(validSnapshot({ resources: [
+      { id: "diag", type: "provider.diagnostic", name: "stats", status: "warning", attributes: { operation: "container-stats", message: "timeout" } },
+      { id: "disk", type: "proxmox.physical_disk", name: "nvme0", attributes: { health: "PASSED" }, metrics: { "smart.media_errors": 2, "life.remaining_percent": 92 } },
+    ] })), 300);
+    expect(registry.health().issues.map((issue) => issue.code).sort()).toEqual(["collection_failed", "smart_warning"]);
+    expect(registry.health().issues.find((issue) => issue.code === "collection_failed")?.message).toContain("container-stats");
+  });
+
+	it("surfaces Linux hardware reliability failures", () => {
+	  const registry = new SnapshotRegistry(new MemoryStore(), () => new Date("2026-08-03T00:00:00Z"));
+	  registry.apply("client-a", parseSnapshotInput(validSnapshot({ resources: [
+		{ id: "edac", type: "hardware.reliability", name: "UMC0", status: "warning", attributes: { kind: "edac", category: "reliability.ecc" }, metrics: { "ecc.correctable_errors": 2 } },
+		{ id: "aer", type: "hardware.reliability", name: "PCIe AER", status: "critical", attributes: { kind: "pcie-aer", category: "reliability.pcie" }, metrics: { "pcie.fatal_errors": 1 } },
+	  ] })), 300);
+	  expect(registry.health()).toMatchObject({ warning: 1, critical: 1 });
+	  expect(registry.health().issues.every((issue) => issue.code === "hardware_alarm")).toBe(true);
+	});
 });
 
 function expectRejection(action: () => unknown, reason: string): void {

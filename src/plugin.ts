@@ -6,19 +6,34 @@ import {
   type PluginResponse,
 } from "@komari-monitor/plugin-sdk";
 import { SnapshotRegistry, SnapshotRejectedError } from "./registry";
+import { ResourceHistoryStore } from "./history";
 import { JsonFileSnapshotStore } from "./storage";
 import { LIMITS, parseSnapshotInput, ValidationError } from "./validation";
 
 let registry: SnapshotRegistry;
+let history: ResourceHistoryStore;
+const DISKY_ACTION_PREFIX = "# disky-action-v1 ";
 
 definePlugin({
   async load() {
-    registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__));
+    const settings = await configuredSettings();
+    registry = new SnapshotRegistry(new JsonFileSnapshotStore(__storageDir__), undefined, {
+      container_memory_warning_percent: settings.container_memory_warning_percent,
+      container_memory_critical_percent: settings.container_memory_critical_percent,
+    });
+    history = new ResourceHistoryStore(__storageDir__);
 
     server.route("POST", "/api/disky/v1/snapshots", receiveSnapshot);
     server.route("GET", "/api/disky/v1/snapshots", listSnapshots);
     server.route("GET", "/api/disky/v1/client-status", clientStatus);
+    server.route("GET", "/api/disky/v1/history", resourceHistory);
     server.route("GET", "/api/disky/v1/health", healthSummary);
+    server.route("GET", "/api/disky/v1/alerts", listAlerts);
+    server.route("GET", "/api/disky/v1/actions", listActions);
+    server.route("POST", "/api/disky/v1/actions", createAction);
+    server.route("GET", "/api/disky/v1/patrol", patrolSummary);
+    server.route("POST", "/api/disky/v1/patrol", patrolSummary);
+    server.route("GET", "/api/disky/v1/settings", pluginSettings);
     server.route("GET", "/api/disky/v1/overview", (_request, response) => {
       noStore(response);
       jsonResponse(response, { ok: true, data: registry.overview() });
@@ -54,6 +69,7 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
     const input = parseSnapshotInput(JSON.parse(request.body || "{}"));
     const defaultTTL = await configuredDefaultTTL();
     const result = registry.apply(clientUUID, input, defaultTTL);
+    if (result.status === "accepted") history.record(result.snapshot);
     const statusCode = result.status === "accepted" ? 201 : 200;
     const state = result.status === "accepted"
       ? {
@@ -87,6 +103,171 @@ async function receiveSnapshot(request: PluginRequest, response: PluginResponse)
     }
     console.error(`disky: snapshot ingest failed: ${errorMessage(error)}`);
     jsonResponse(response, { ok: false, error: "snapshot ingest failed" }, 500);
+  }
+}
+
+function resourceHistory(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  const clientUUID = optionalIdentifierQuery(request.query.client_uuid);
+  const provider = optionalIdentifierQuery(request.query.provider);
+  const providerInstance = optionalIdentifierQuery(request.query.provider_instance);
+  const range = request.query.range || "1h";
+  const ranges: Record<string, number> = { "1h": 1, "12h": 12, "24h": 24, "7d": 168 };
+  if (!clientUUID || !provider || !providerInstance || !ranges[range]) {
+    jsonResponse(response, { ok: false, error: "invalid history query" }, 400);
+    return;
+  }
+  const since = new Date(Date.now() - ranges[range] * 60 * 60 * 1000);
+  jsonResponse(response, { ok: true, data: history.query(clientUUID, provider, providerInstance, since), range });
+}
+
+function listAlerts(request: PluginRequest, response: PluginResponse): void {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  const alerts = registry.alerts();
+  jsonResponse(response, {
+    ok: true,
+    data: alerts,
+    summary: {
+      active: alerts.filter((alert) => alert.status === "active").length,
+      resolved: alerts.filter((alert) => alert.status === "resolved").length,
+      warning: alerts.filter((alert) => alert.status === "active" && alert.severity === "warning").length,
+      critical: alerts.filter((alert) => alert.status === "active" && alert.severity === "critical").length,
+    },
+  });
+}
+
+async function listActions(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  try {
+    const tasks = await server.call<unknown[]>("admin:getTasks");
+    const actions = (Array.isArray(tasks) ? tasks : []).map(projectDiskyAction).filter(Boolean);
+    jsonResponse(response, { ok: true, data: actions });
+  } catch (error) {
+    console.error(`disky: action history query failed: ${errorMessage(error)}`);
+    jsonResponse(response, { ok: false, error: "action history query failed" }, 502);
+  }
+}
+
+async function createAction(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  const settings = await configuredSettings();
+  if (!settings.container_actions_enabled) {
+    jsonResponse(response, { ok: false, error: "container actions are disabled in plugin settings" }, 403);
+    return;
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(request.body || "{}");
+  } catch (error) {
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, 400);
+    return;
+  }
+  const action = typeof body.action === "string" ? body.action : "";
+  const clientUUID = typeof body.client_uuid === "string" ? body.client_uuid : "";
+  const providerInstance = typeof body.provider_instance === "string" ? body.provider_instance : "";
+  const resourceID = typeof body.resource_id === "string" ? body.resource_id : "";
+  if (!new Set(["start", "stop", "restart"]).has(action) ||
+      optionalIdentifierQuery(clientUUID) !== clientUUID ||
+      optionalIdentifierQuery(providerInstance) !== providerInstance ||
+      optionalIdentifierQuery(resourceID) !== resourceID) {
+    jsonResponse(response, { ok: false, error: "invalid container action request" }, 400);
+    return;
+  }
+  const snapshot = registry.list({ source_client_uuid: clientUUID, provider: "docker", provider_instance: providerInstance })[0];
+  const resource = snapshot?.resources.find((item) => item.id === resourceID && item.type === "docker.container");
+  if (!snapshot || snapshot.stale || !resource) {
+    jsonResponse(response, { ok: false, error: "active Docker container resource not found" }, 404);
+    return;
+  }
+  const containerID = typeof resource.attributes?.container_id === "string" ? resource.attributes.container_id : "";
+  if (!/^[a-f0-9]{12,64}$/i.test(containerID)) {
+    jsonResponse(response, { ok: false, error: "container has no safe Docker ID" }, 422);
+    return;
+  }
+  const metadata = Buffer.from(JSON.stringify({
+    action,
+    client_uuid: clientUUID,
+    provider_instance: providerInstance,
+    resource_id: resourceID,
+    resource_name: resource.name || containerID.slice(0, 12),
+    requested_at: new Date().toISOString(),
+  })).toString("base64url");
+  const command = `${DISKY_ACTION_PREFIX}${metadata}\ndocker ${action} -- ${containerID}`;
+  try {
+    const result = await server.call<Record<string, unknown>>("admin:exec", { command, clients: [clientUUID] });
+    jsonResponse(response, { ok: true, data: { ...result, action, resource_id: resourceID } }, 202);
+  } catch (error) {
+    console.error(`disky: container action failed: ${errorMessage(error)}`);
+    jsonResponse(response, { ok: false, error: errorMessage(error) }, 502);
+  }
+}
+
+async function patrolSummary(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  const settings = await configuredSettings();
+  const health = registry.health();
+  jsonResponse(response, {
+    ok: true,
+    data: {
+      enabled: settings.patrol_enabled,
+      mode: "watch_only",
+      checked_at: new Date().toISOString(),
+      verified_resources: registry.overview().resources,
+      issues: health.issues,
+      status: health.status,
+    },
+  });
+}
+
+async function pluginSettings(request: PluginRequest, response: PluginResponse): Promise<void> {
+  noStore(response);
+  if (!isAdmin(request)) {
+    jsonResponse(response, { ok: false, error: "administrator authentication required" }, 401);
+    return;
+  }
+  jsonResponse(response, { ok: true, data: await configuredSettings() });
+}
+
+function projectDiskyAction(task: unknown): Record<string, unknown> | null {
+  if (!task || typeof task !== "object") return null;
+  const record = task as Record<string, unknown>;
+  const command = typeof record.command === "string" ? record.command : "";
+  const firstLine = command.split("\n", 1)[0];
+  if (!firstLine.startsWith(DISKY_ACTION_PREFIX)) return null;
+  try {
+    const metadata = JSON.parse(Buffer.from(firstLine.slice(DISKY_ACTION_PREFIX.length), "base64url").toString("utf8"));
+    const results = Array.isArray(record.results) ? record.results : [];
+    const finished = results.length > 0 && results.every((item) => item && typeof item === "object" &&
+      (item as Record<string, unknown>).exit_code !== null && (item as Record<string, unknown>).exit_code !== undefined);
+    const failed = finished && results.some((item) => Number((item as Record<string, unknown>).exit_code) !== 0);
+    return {
+      task_id: record.task_id,
+      ...metadata,
+      status: !finished ? "running" : failed ? "failed" : "completed",
+      results,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -238,10 +419,34 @@ function isAdmin(request: PluginRequest): boolean {
 }
 
 async function configuredDefaultTTL(): Promise<number> {
-  const config = await server.getConfig<{ default_ttl_seconds?: unknown }>();
-  const value = Number(config.default_ttl_seconds ?? 300);
-  if (!Number.isSafeInteger(value)) return 300;
-  return Math.max(LIMITS.minTTLSeconds, Math.min(LIMITS.maxTTLSeconds, value));
+  return (await configuredSettings()).default_ttl_seconds;
+}
+
+interface DiskySettings {
+  default_ttl_seconds: number;
+  patrol_enabled: boolean;
+  container_actions_enabled: boolean;
+  container_memory_warning_percent: number;
+  container_memory_critical_percent: number;
+}
+
+async function configuredSettings(): Promise<DiskySettings> {
+  const config = await server.getConfig<Record<string, unknown>>();
+  const warning = boundedSetting(config.container_memory_warning_percent, 85, 1, 99);
+  const critical = boundedSetting(config.container_memory_critical_percent, 95, warning + 1, 100);
+  return {
+    default_ttl_seconds: boundedSetting(config.default_ttl_seconds, 300, LIMITS.minTTLSeconds, LIMITS.maxTTLSeconds),
+    patrol_enabled: config.patrol_enabled !== false,
+    container_actions_enabled: config.container_actions_enabled === true,
+    container_memory_warning_percent: warning,
+    container_memory_critical_percent: critical,
+  };
+}
+
+function boundedSetting(value: unknown, fallback: number, minimum: number, maximum: number): number {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(minimum, Math.min(maximum, Math.round(parsed)));
 }
 
 function optionalIdentifierQuery(value: string | undefined): string | undefined | null {

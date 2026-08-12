@@ -1,6 +1,8 @@
 import type {
   ApplyResult,
+  AlertRecord,
   HealthIssue,
+  HealthPolicy,
   HealthSummary,
   ResourceSnapshotInput,
   SnapshotDatabase,
@@ -27,7 +29,15 @@ export class SnapshotRejectedError extends Error {
 const MAX_SCOPES_PER_CLIENT = 32;
 const MAX_SCOPES_TOTAL = 512;
 const MAX_GENERATIONS_PER_SCOPE = 1024;
-const STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+// The registry stores latest snapshots, not historical telemetry. Keeping an
+// abandoned scope for a week makes removed test providers look like a live
+// critical outage for days. Retain stale data for one day so operators can
+// diagnose a recent disappearance, then remove it from health and navigation.
+const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_HEALTH_POLICY: HealthPolicy = {
+  container_memory_warning_percent: 85,
+  container_memory_critical_percent: 95,
+};
 
 export interface SnapshotView extends StoredSnapshot {
   stale: boolean;
@@ -39,6 +49,7 @@ export class SnapshotRegistry {
   constructor(
     private readonly store: SnapshotStore,
     private readonly now: () => Date = () => new Date(),
+    private readonly policy: HealthPolicy = DEFAULT_HEALTH_POLICY,
   ) {
     this.database = normalizeDatabase(store.load());
   }
@@ -106,6 +117,7 @@ export class SnapshotRegistry {
     this.database.watermarks[scope] ||= {};
     this.database.watermarks[scope][input.generation_id] = watermarkFrom(snapshot);
     this.database.snapshots[scope] = snapshot;
+    this.reconcileAlerts(receivedAt);
     this.persist();
     return { status: "accepted", snapshot };
   }
@@ -141,7 +153,7 @@ export class SnapshotRegistry {
   health(): HealthSummary {
     const now = this.now();
     const issues = Object.values(this.database.snapshots).flatMap((snapshot) =>
-      snapshotHealthIssues(snapshot, now),
+      snapshotHealthIssues(snapshot, now, this.policy),
     ).sort((left, right) => severityRank(right.severity) - severityRank(left.severity) ||
       left.source_client_uuid.localeCompare(right.source_client_uuid) ||
       left.provider.localeCompare(right.provider) ||
@@ -155,6 +167,13 @@ export class SnapshotRegistry {
       issues,
       generated_at: now.toISOString(),
     };
+  }
+
+  alerts(): AlertRecord[] {
+    this.reconcileAlerts(this.now());
+    return Object.values(this.database.alerts)
+      .sort((left, right) => Number(right.status === "active") - Number(left.status === "active") ||
+        Date.parse(right.last_seen) - Date.parse(left.last_seen));
   }
 
   summaries(filter: Partial<SnapshotScope> = {}): SnapshotSummary[] {
@@ -183,8 +202,52 @@ export class SnapshotRegistry {
         removed += 1;
       }
     }
-    if (removed > 0) this.persist();
+    if (removed > 0) {
+      this.reconcileAlerts(this.now());
+      this.persist();
+    }
     return removed;
+  }
+
+  private reconcileAlerts(now: Date): void {
+    const issues = Object.values(this.database.snapshots).flatMap((snapshot) =>
+      snapshotHealthIssues(snapshot, now, this.policy),
+    );
+    const active = new Map(issues.map((issue) => [alertFingerprint(issue), issue]));
+    let changed = false;
+    for (const [fingerprint, issue] of active) {
+      const existing = this.database.alerts[fingerprint];
+      if (!existing) {
+        this.database.alerts[fingerprint] = {
+          ...issue,
+          id: fingerprint,
+          fingerprint,
+          status: "active",
+          first_seen: issue.observed_at || now.toISOString(),
+          last_seen: now.toISOString(),
+          occurrences: 1,
+        };
+        changed = true;
+        continue;
+      }
+      const reactivated = existing.status === "resolved";
+      existing.status = "active";
+      existing.last_seen = now.toISOString();
+      existing.severity = issue.severity;
+      existing.message = issue.message;
+      existing.observed_at = issue.observed_at;
+      delete existing.resolved_at;
+      if (reactivated) existing.occurrences += 1;
+      changed = true;
+    }
+    for (const [fingerprint, alert] of Object.entries(this.database.alerts)) {
+      if (alert.status !== "active" || active.has(fingerprint)) continue;
+      alert.status = "resolved";
+      alert.resolved_at = now.toISOString();
+      alert.last_seen = now.toISOString();
+      changed = true;
+    }
+    if (changed) this.database.alerts = trimAlerts(this.database.alerts);
   }
 
   private assertScopeCapacity(sourceClientUUID: string): void {
@@ -216,7 +279,7 @@ export class SnapshotRegistry {
   }
 }
 
-function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date): HealthIssue[] {
+function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date, policy: HealthPolicy): HealthIssue[] {
   const issues: HealthIssue[] = [];
   const nowMs = now.getTime();
   const receivedMs = Date.parse(snapshot.received_at);
@@ -245,11 +308,33 @@ function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date): HealthIssue[
   for (const resource of snapshot.resources) {
     const attributes = resource.attributes || {};
     const metrics = resource.metrics || {};
+    if (resource.type === "provider.diagnostic") {
+      const operation = typeof attributes.operation === "string" ? attributes.operation : resource.name || "collection";
+      const message = typeof attributes.message === "string" ? attributes.message : "unknown error";
+      issues.push(resourceIssue(scope, resource, "collection_failed", resource.status === "critical" ? "critical" : "warning",
+        `采集失败（${operation}）：${message}`, snapshot.collected_at));
+    }
     if (resource.type === "proxmox.physical_disk") {
-      const rawHealth = attributes.smart_health;
+      const rawHealth = attributes.smart_health ?? attributes.health;
       if (typeof rawHealth === "string" && smartHealthFailed(rawHealth)) {
         issues.push(resourceIssue(scope, resource, "smart_failed", "critical",
           `SMART 健康异常：${rawHealth}`, snapshot.collected_at));
+      } else if (Number(metrics["smart.critical_warning"]) > 0) {
+        issues.push(resourceIssue(scope, resource, "smart_failed", "critical",
+          `NVMe Critical Warning：${metrics["smart.critical_warning"]}`, snapshot.collected_at));
+      } else if (Number(metrics["smart.media_errors"]) > 0) {
+        issues.push(resourceIssue(scope, resource, "smart_warning", "warning",
+          `NVMe Media Errors：${metrics["smart.media_errors"]}`, snapshot.collected_at));
+      }
+      const temperature = Number(metrics["temperature.celsius"]);
+      if (Number.isFinite(temperature) && temperature >= 60) {
+        issues.push(resourceIssue(scope, resource, "smart_warning", temperature >= 70 ? "critical" : "warning",
+          `磁盘温度偏高：${temperature.toFixed(1)}°C`, snapshot.collected_at));
+      }
+      const remaining = Number(metrics["life.remaining_percent"]);
+      if (Number.isFinite(remaining) && remaining <= 20) {
+        issues.push(resourceIssue(scope, resource, "smart_warning", remaining <= 10 ? "critical" : "warning",
+          `磁盘剩余寿命：${remaining.toFixed(0)}%`, snapshot.collected_at));
       }
     }
     if (resource.type === "proxmox.storage") {
@@ -269,6 +354,44 @@ function snapshotHealthIssues(snapshot: StoredSnapshot, now: Date): HealthIssue[
       if (Number.isFinite(running) && Number.isFinite(desired) && desired > 0 && running < desired) {
         issues.push(resourceIssue(scope, resource, "swarm_replicas", running === 0 ? "critical" : "warning",
           `Swarm 副本不足：${running}/${desired}`, snapshot.collected_at));
+      }
+    }
+    if (resource.type === "docker.container") {
+      const used = metrics["memory.used_bytes"];
+      const limit = metrics["memory.limit_bytes"];
+      if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
+        const percent = used / limit * 100;
+        if (percent >= policy.container_memory_warning_percent) {
+          issues.push(resourceIssue(scope, resource, "docker_memory_pressure",
+            percent >= policy.container_memory_critical_percent ? "critical" : "warning",
+            `容器内存已使用 ${percent.toFixed(1)}%（${formatBytes(used)}/${formatBytes(limit)}）`, snapshot.collected_at));
+        }
+      }
+      const health = attributes.health;
+      if (typeof health === "string" && /^(unhealthy|failed?|critical)$/i.test(health.trim())) {
+        issues.push(resourceIssue(scope, resource, "docker_unhealthy", "critical",
+          `容器健康检查异常：${health}`, snapshot.collected_at));
+      }
+    }
+	if (resource.type === "hardware.sensor" || resource.type === "hardware.reliability") {
+      const alarm = metrics["alarm.active"];
+      const fault = metrics["fault.active"];
+      const unhealthy = Number(alarm) > 0 || Number(fault) > 0 || /^(warning|critical|failed|fault)$/i.test(resource.status || "");
+      if (unhealthy) {
+        const kind = typeof attributes.kind === "string" ? attributes.kind : "sensor";
+        const states = [Number(alarm) > 0 && "alarm", Number(fault) > 0 && "fault"].filter(Boolean).join(" + ");
+		issues.push(resourceIssue(scope, resource, "hardware_alarm", resource.status === "warning" || resource.status === "stopped" ? "warning" : "critical",
+		  `硬件状态异常：${resource.name || kind}${states ? `（${states}）` : ""}`, snapshot.collected_at));
+      }
+    }
+    if (resource.type === "slurm.cluster") {
+      const controllerAvailable = attributes.controller_up !== false;
+      const queueAvailable = attributes.queue_available !== false;
+      const gpuAvailable = attributes.gpu_allocation_available !== false;
+      if (!controllerAvailable || !queueAvailable || !gpuAvailable) {
+        const unavailable = [!controllerAvailable && "controller", !queueAvailable && "queue", !gpuAvailable && "GPU allocation"].filter(Boolean).join(", ");
+        issues.push(resourceIssue(scope, resource, "slurm_unavailable", !controllerAvailable ? "critical" : "warning",
+          `Slurm 数据不可用：${unavailable}`, snapshot.collected_at));
       }
     }
   }
@@ -300,6 +423,24 @@ function smartHealthFailed(value: string): boolean {
 
 function severityRank(severity: HealthIssue["severity"]): number {
   return severity === "critical" ? 2 : 1;
+}
+
+function alertFingerprint(issue: HealthIssue): string {
+  return [issue.source_client_uuid, issue.provider, issue.provider_instance, issue.resource_id || "scope", issue.code].join("|");
+}
+
+function trimAlerts(alerts: Record<string, AlertRecord>): Record<string, AlertRecord> {
+  return Object.fromEntries(Object.entries(alerts)
+    .sort(([, left], [, right]) => Date.parse(right.last_seen) - Date.parse(left.last_seen))
+    .slice(0, 1000));
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = value; let index = 0;
+  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+  return `${size.toFixed(index === 0 || size >= 10 ? 0 : 1)} ${units[index]}`;
 }
 
 function countResourceTypes(resources: Array<{ type: string }>): Record<string, number> {
@@ -342,6 +483,7 @@ function normalizeDatabase(database: SnapshotDatabase): SnapshotDatabase {
   database.active_generations ||= {};
   database.watermarks ||= {};
   database.retired_generations ||= {};
+  database.alerts ||= {};
   for (const [key, snapshot] of Object.entries(database.snapshots)) {
     if (!snapshot.generation_id) continue;
     database.active_generations[key] ||= snapshot.generation_id;
@@ -359,5 +501,6 @@ function emptyDatabase(): SnapshotDatabase {
     active_generations: {},
     watermarks: {},
     retired_generations: {},
+    alerts: {},
   };
 }

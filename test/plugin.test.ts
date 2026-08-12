@@ -9,6 +9,7 @@ const runtime = vi.hoisted(() => ({
   definition: undefined as { load?: () => unknown | Promise<unknown> } | undefined,
   routes: new Map<string, (request: PluginRequest, response: PluginResponse) => unknown>(),
   call: vi.fn(),
+  config: { default_ttl_seconds: 300 } as Record<string, unknown>,
 }));
 
 vi.mock("@komari-monitor/plugin-sdk", () => ({
@@ -28,7 +29,7 @@ vi.mock("@komari-monitor/plugin-sdk", () => ({
     },
     registerRPC() {},
     cron() {},
-    async getConfig() { return { default_ttl_seconds: 300 }; },
+    async getConfig() { return runtime.config; },
     call: runtime.call,
   },
 }));
@@ -201,6 +202,61 @@ describe("health summary HTTP route", () => {
   });
 });
 
+describe("operations HTTP routes", () => {
+  it("registers admin-only alerts, patrol, actions, and settings routes", async () => {
+    for (const path of ["alerts", "actions", "patrol", "settings"]) {
+      expect((await route("GET", `/api/disky/v1/${path}`, {}, {})).statusCode).toBe(401);
+    }
+    expect((await route("GET", "/api/disky/v1/alerts", {}, adminContext())).statusCode).toBe(200);
+    expect((await route("GET", "/api/disky/v1/patrol", {}, adminContext())).statusCode).toBe(200);
+    expect((await route("GET", "/api/disky/v1/settings", {}, adminContext())).statusCode).toBe(200);
+  });
+
+  it("keeps container actions disabled by default", async () => {
+    const response = await route("POST", "/api/disky/v1/actions", {
+      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
+    }, adminContext());
+    expect(response.statusCode).toBe(403);
+  });
+
+  it("submits only a validated fixed Docker command to the selected client", async () => {
+    runtime.config.container_actions_enabled = true;
+    await post(validSnapshot({
+      provider_instance: "actions",
+      resources: [{
+        id: "docker:container:web", type: "docker.container", name: "web", status: "running",
+        attributes: { image: "nginx:stable", container_id: "0123456789abcdef0123456789abcdef" }, metrics: {}, labels: {},
+      }],
+    }), agentContext("client-actions"));
+    runtime.call.mockResolvedValueOnce({ task_id: "task-disky" });
+    const response = await route("POST", "/api/disky/v1/actions", {
+      action: "restart", client_uuid: "client-actions", provider_instance: "actions", resource_id: "docker:container:web",
+    }, adminContext());
+    expect(response.statusCode).toBe(202);
+    expect(runtime.call).toHaveBeenCalledWith("admin:exec", {
+      clients: ["client-actions"],
+      command: expect.stringMatching(/^# disky-action-v1 [A-Za-z0-9_-]+\ndocker restart -- 0123456789abcdef0123456789abcdef$/),
+    });
+    runtime.config.container_actions_enabled = false;
+  });
+
+  it("rejects unsafe container identifiers before calling Komari exec", async () => {
+    runtime.config.container_actions_enabled = true;
+    const accepted = await post(validSnapshot({
+      provider_instance: "unsafe-actions", snapshot_id: "unsafe-actions",
+      resources: [{ id: "docker:container:unsafe", type: "docker.container", name: "unsafe", status: "running", attributes: { container_id: "abc; shutdown" }, metrics: {}, labels: {} }],
+    }), agentContext("client-unsafe-actions"));
+    expect(accepted.statusCode).toBe(201);
+    runtime.call.mockClear();
+    const response = await route("POST", "/api/disky/v1/actions", {
+      action: "stop", client_uuid: "client-unsafe-actions", provider_instance: "unsafe-actions", resource_id: "docker:container:unsafe",
+    }, adminContext());
+    expect(response.statusCode).toBe(422);
+    expect(runtime.call).not.toHaveBeenCalled();
+    runtime.config.container_actions_enabled = false;
+  });
+});
+
 function agentContext(clientUUID: string): PluginRequest["context"] {
   return {
     principal: { type: "agent", client_uuid: clientUUID, roles: ["client"] },
@@ -279,6 +335,19 @@ async function getHealth(context: PluginRequest["context"]): Promise<ResponseCap
     body: "",
     context,
   }, response);
+  return response;
+}
+
+async function route(
+  method: string,
+  path: string,
+  body: Record<string, unknown>,
+  context: PluginRequest["context"],
+): Promise<ResponseCapture> {
+  const handler = runtime.routes.get(`${method} ${path}`);
+  if (!handler) throw new Error(`${method} ${path} route was not registered`);
+  const response = new ResponseCapture();
+  await handler({ method, url: path, headers: {}, query: {}, body: method === "POST" ? JSON.stringify(body) : "", context }, response);
   return response;
 }
 

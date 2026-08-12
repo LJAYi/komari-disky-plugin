@@ -23,6 +23,7 @@ describe("JsonFileSnapshotStore", () => {
       active_generations: {},
       watermarks: {},
       retired_generations: {},
+      alerts: {},
     };
     store.save(database);
     expect(store.load()).toEqual(database);
