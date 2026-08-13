@@ -1,5 +1,12 @@
 # Komari Disky Plugin
 
+## v0.2 UI freeze
+
+The `v0.2.0` release preserves the React UI bundle accepted in the Komari 1.4
+integration environment. `npm run build` verifies the frozen assets before
+building the plugin runtime, so CI and release packaging cannot silently
+replace the accepted UI. Active UI development resumes from v0.3.
+
 Komari Disky Plugin is the server-side extension for `komari-disky-agent`. It
 accepts bounded, versioned resource snapshots from authenticated Komari agents
 and keeps dynamic resources and topology outside Komari's high-frequency host

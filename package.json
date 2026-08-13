@@ -1,6 +1,6 @@
 {
   "name": "komari-disky-plugin",
-  "version": "0.2.0-rc.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Komari plugin for versioned resource snapshots and topology.",
   "license": "MIT",
@@ -9,8 +9,9 @@
   },
   "scripts": {
     "check": "komari-plugin-dev check",
-    "build": "npm run web:build && komari-plugin-dev build",
+    "build": "npm run web:frozen:verify && komari-plugin-dev build",
     "web:build": "vite build --config vite.web.config.ts",
+    "web:frozen:verify": "node scripts/verify-frozen-web.mjs",
     "web:dev": "vite --config vite.web.config.ts",
     "pack": "node scripts/pack.mjs",
     "pack:verify": "node scripts/verify-package.mjs",
